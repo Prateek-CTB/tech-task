@@ -2,6 +2,8 @@
 
 [![Tests](https://github.com/Prateek-CTB/tech-task/actions/workflows/tests.yml/badge.svg)](https://github.com/Prateek-CTB/tech-task/actions/workflows/tests.yml)
 
+**[Open the live demo](https://hotel-review-insights.onrender.com)** (sample reviews; it may take up to a minute to wake up)
+
 Collects public Booking.com guest reviews for four Azzurro Hotels properties and shows operations staff how each one is rating, what is changing, and what guests complain about.
 
 | Property | Booking.com page |
@@ -62,7 +64,7 @@ You can also add backup keys on the **Data status** screen. When a key reaches i
 
 ### 3. Get some reviews
 
-Either load the sample data (487 real reviews, 28 June to 23 December 2026), which needs no scraping:
+Either load the sample data (487 real reviews, 28 June to 23 December 2026), which needs no scraping. It comes with Gemini's topics and translations, so no key is needed either:
 
 ```bash
 python -m collector import data/sample_reviews.csv
@@ -97,7 +99,7 @@ Then open http://localhost:3000.
 1. In Render, choose **New > Blueprint** and connect this repository.
 2. Once it is running, share the link shown at the top of the service's page.
 
-The demo shows the sample reviews, with topics from keywords. It doesn't collect new reviews, because the free plan doesn't keep saved files, and Gemini keys can't be changed on it. It sleeps after 15 minutes without visitors, and then takes up to a minute to open.
+The demo shows the sample reviews with Gemini's saved topics and translations. It doesn't collect new reviews, because the free plan doesn't keep saved files, and Gemini keys can't be changed on it. It sleeps after 15 minutes without visitors, and then takes up to a minute to open.
 
 ## Collector commands
 
@@ -110,7 +112,7 @@ Run these from the project folder with the Python environment active.
 | `python -m collector collect --property chateau-de-venus` | Only one property |
 | `python -m collector status` | Review counts, date ranges and the result of the last run |
 | `python -m collector import file.csv` | Load reviews from CSV or JSON, using the columns in the sample file |
-| `python -m collector export file.csv` | Write all reviews to CSV |
+| `python -m collector export file.csv` | Write all reviews to CSV, and Gemini's answers to `file.gemini.json` next to it. `import` loads both |
 | `python -m collector classify` | Group and translate reviews without collecting, for example after adding a Gemini key |
 
 `collect` exits with an error code if any property fails, so a scheduler can detect it. Activity is logged to `data/collector.log`.
@@ -194,7 +196,7 @@ This was one person's judgement, made while seeing both answers and before the s
 
 ### Specific problems
 
-Each comment about what a guest disliked is also checked for 11 specific problems: seven to do with facilities, and the four behind the "Needs checking" list. Keywords find them until Gemini has read the comment, and then its answer is used. The list quotes the part of the review that mentions the problem, not just its opening words.
+Each comment about what a guest disliked is also checked for 11 specific problems: seven to do with facilities, and the four behind the "Needs checking" list. Gemini finds them, or keywords if it hasn't read the comment. The list quotes the part of the review that mentions the problem, in English, not just its opening words.
 
 ### Translations
 
@@ -202,15 +204,15 @@ Reviews that Gemini identifies as another language are translated in a separate 
 
 ### Limits and privacy
 
-Google's free tier allowed this project 20 requests a day per model. Everyday updates fit within that; grouping and translating the whole sample takes about 15. When the limit is reached, the collector stops asking until the next run.
+Google's free tier allowed this project 20 requests a day per model. Everyday updates fit within that; grouping and translating the whole sample took 16. When the limit is reached, the collector stops asking until the next run.
 
 Only the liked and disliked text is sent to Google, plus the title of reviews being translated. Hotel, guest and stay details are never sent. On Gemini's free tier, Google may use what is sent to improve its products; the paid tier doesn't. Set `GEMINI_MODEL` in `.env` to use a different model.
 
 ## Known limitations
 
 - **Topics can be wrong.** Gemini misreads the odd comment, and the keyword version of the safety topic is rough. Without Gemini, comments that aren't in English usually get no topic. The dashboard shows how many didn't fit one, and every topic links to its reviews.
-- **Translation is new.** It passes its automated tests, but has not yet completed a run against Gemini because the free daily limit was used up.
-- **"Needs checking" can miss or misread a review.** So far it relies on keywords, because Gemini has not reread the comments since this was added. When it was read through by hand, 2 of the 18 reviews it had flagged were wrong, and one of those has since been fixed. Treat it as a prompt to read the review.
+- **Translations can be wrong.** All 45 in the sample were compared with the originals and none changed what the guest meant, but this was one reading, not a professional check.
+- **"Needs checking" can miss or misread a review.** Gemini flagged 27 of the sample reviews. When they were read through by hand, 3 were doubtful, such as a guest who found others "over-friendly". Treat it as a prompt to read the review.
 - **Weekly numbers are small**, often fewer than 10 per property, so weekly changes are noisy.
 - **A significant Booking.com redesign will stop collection** until the parser is updated. The dashboard keeps working and warns that data is out of date.
 - **Edited or deleted reviews.** An edited review would be stored as a new one, and reviews removed from Booking.com stay in the database.

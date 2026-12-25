@@ -2,7 +2,7 @@
 
 import { ArrowRight, FileText } from "lucide-react";
 import Link from "next/link";
-import { Card, Change, CommentRow, DataWarning, NoData, PageHead, Quote, Scale, Spark, Split, TopicIcon } from "../components/bits";
+import { Card, Change, CommentRow, DataNote, NoData, PageHead, Quote, Scale, Spark, Split, TopicIcon } from "../components/bits";
 import { TrendChart } from "../components/charts";
 import { PropertySelect, RangeControl } from "../components/filter-bar";
 import { ReviewCard } from "../components/review-card";
@@ -33,7 +33,7 @@ export default async function Page({ searchParams }: PageProps<"/">) {
         <PropertySelect filters={filters} />
         <Link className="button print" href={link("/report", filters)}><FileText size={16} aria-hidden />Weekly report</Link>
       </PageHead>
-      <DataWarning updates={data.updates} />
+      <DataNote data={data} />
 
       <div className="kpis">
         <Card className="hero">

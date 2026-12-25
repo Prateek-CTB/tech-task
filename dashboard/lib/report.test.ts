@@ -227,8 +227,10 @@ test("an urgent review quotes the most serious problem, not its opening words", 
     excerpts: { Pests: "…Cockroaches…", Bathrooms: "", "Personal safety": "…was assaulted." } });
   assert.deepEqual(alert(r), { problems: ["Personal safety", "Pests"], text: "…was assaulted." });
   assert.equal(alert({ ...r, excerpts: {} }).text, r.disliked);
+  // The collector takes the quote from the translation when there is one.
   const translation = { language: "it", title: "", liked: "", disliked: "In English" };
-  assert.equal(alert({ ...r, translation }).text, "In English");
+  assert.equal(alert({ ...r, translation }).text, "…was assaulted.");
+  assert.equal(alert({ ...r, translation, excerpts: {} }).text, "In English");
 });
 
 test("an issue isn't explained by problems from another topic", () => {

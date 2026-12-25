@@ -24,13 +24,14 @@ function remember(name: "theme" | "sidebar", value: string) {
   } catch { /* private browsing: the choice lasts until the page is reloaded */ }
 }
 
-export function Shell({ scores, updated, stale, children }: {
-  scores: { slug: string; name: string; score: string }[]; updated: string | null; stale: boolean; children: ReactNode;
+export function Shell({ scores, updated, stale, demo, children }: {
+  scores: { slug: string; name: string; score: string }[]; updated: string | null; stale: boolean; demo: boolean; children: ReactNode;
 }) {
   const path = usePathname();
   const params = useSearchParams();
   const page = PAGES.find((p) => p.path === path);
   const property = params.get("property") ?? "";
+  const freshness = demo ? "Demo with sample reviews" : stale ? "Some reviews may be missing" : "Reviews are up to date";
   const chosen = page?.byProperty ? scores.find((s) => s.slug && s.slug === property) : undefined;
 
   /** Dates and property carry over between screens; search and topic filters don't. */
@@ -65,10 +66,9 @@ export function Shell({ scores, updated, stale, children }: {
             </Link>
           ))}
         </nav>
-        <Link href={to("/data")} className={stale ? "fresh stale" : "fresh"}
-          title={stale ? "Some reviews may be missing" : "Reviews are up to date"}>
+        <Link href={to("/data")} className={stale ? "fresh stale" : "fresh"} title={freshness}>
           <i aria-hidden />
-          <span className="wide">{stale ? "Some reviews may be missing" : "Reviews are up to date"}
+          <span className="wide">{freshness}
             {updated && <small>Updated {updated}</small>}</span>
         </Link>
       </aside>

@@ -3,7 +3,7 @@
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { headers } from "next/headers";
 import { GeminiKeys } from "../../components/gemini-keys";
-import { Card, DataWarning, NoData, PageHead } from "../../components/bits";
+import { Card, DataNote, NoData, PageHead } from "../../components/bits";
 import { loadData, type AiStatus } from "../../lib/db";
 import { count, dataProblems, day, moment, rating } from "../../lib/format";
 import { access, hasMainKey, listKeys, MOST_KEYS } from "../../lib/keys";
@@ -35,7 +35,7 @@ export default async function Page() {
   return (
     <>
       <PageHead title="Data status" note="Where these numbers come from, and whether anything is missing." />
-      <DataWarning updates={data.updates} />
+      <DataNote data={data} />
 
       <Card top title="Reviews held" note={`${count(data.reviews.length)} from Booking.com.`} className="scroll">
         <table>
@@ -49,10 +49,10 @@ export default async function Page() {
             {rows.map((p) => (
               <tr key={p.slug}>
                 <th scope="row">{p.name}</th>
-                <td>{p.problem
+                <td>{data.demoUntil ? "Sample data" : p.problem
                   ? <span className="state warn"><TriangleAlert size={16} aria-hidden />Needs an update</span>
                   : <span className="state good"><CircleCheck size={16} aria-hidden />Up to date</span>}</td>
-                <td>{p.update?.lastSuccess ? moment(p.update.lastSuccess) : "Not yet"}</td>
+                <td>{p.update?.lastSuccess ? moment(p.update.lastSuccess) : data.demoUntil ? "–" : "Not yet"}</td>
                 <td>{p.held.length}</td>
                 <td>{p.first && p.last ? `${day(p.first)} – ${day(p.last, true)}` : "–"}</td>
                 <td>{rating(summarise(p.held).average)}</td>

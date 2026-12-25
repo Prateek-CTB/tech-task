@@ -3,10 +3,10 @@
 import {
   ArrowDownRight, ArrowUpDown, ArrowUpRight, Bath, BedDouble, Bug, CookingPot, Fan, KeyRound, LockOpen, MapPin, Minus,
   PackageX, Plug, ShieldAlert, ShowerHead, SoapDispenserDroplet, Sparkles, Tag, TriangleAlert, Users, Volume2, Wallet, Wifi,
-  type LucideIcon,
+  type LucideIcon, Info,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import type { Update } from "../lib/db";
+import type { Data } from "../lib/db";
 import { clip, dataProblems, day, quoted } from "../lib/format";
 import { alert, NEGATIVE_BELOW, PROPERTIES, type Quote as QuoteData, type Review } from "../lib/report";
 
@@ -179,7 +179,11 @@ export function NoData() {
 }
 
 /** Warns when reviews may be missing, with one line instead of four when nothing has been collected live yet. */
-export function DataWarning({ updates }: { updates: Update[] }) {
+/** Says when figures may be incomplete, or that this is the demo. */
+export function DataNote({ data: { updates, demoUntil } }: { data: Data }) {
+  if (demoUntil) {
+    return <p className="demo"><Info size={16} aria-hidden />Demo with sample reviews up to {day(demoUntil, true)}. New reviews aren&apos;t collected here.</p>;
+  }
   const problems = dataProblems(updates, Date.now());
   if (!problems.length) return null;
   return (

@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from . import store
 
@@ -199,19 +200,29 @@ class Gemini:
                 yield [(row, by_id[n]) for n, row in enumerate(batch) if n in by_id]
 
 
-def classify_new(db, topics: list[str], problems: list[str]) -> None:
-    """Label and translate reviews without an up-to-date answer. Never raises for Gemini problems.
-
-    When the instructions change, every review is labelled again and keeps its old answer until then.
-    """
+def prepare(db) -> None:
+    """Create or upgrade the tables for Gemini's answers."""
     db.executescript(SCHEMA)
     existing = {r["name"] for r in db.execute("PRAGMA table_info(ai_topics)")}
     for column in ADDED_COLUMNS:
         if column not in existing:
             db.execute(f"ALTER TABLE ai_topics ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+
+
+def version_of(topics: list[str], problems: list[str]) -> str:
+    """Changes whenever the instructions do, so that reviews are labelled again."""
+    return hashlib.sha256((PROMPT + json.dumps([topics, problems])).encode()).hexdigest()[:12]
+
+
+def classify_new(db, topics: list[str], problems: list[str]) -> None:
+    """Label and translate reviews without an up-to-date answer. Never raises for Gemini problems.
+
+    When the instructions change, every review is labelled again and keeps its old answer until then.
+    """
+    prepare(db)
     keys = api_keys()
     if not keys:
-        logging.info("No Gemini key set, using keywords for topics")
+        logging.info("No Gemini key set, so new comments get their topics from keywords")
         return
 
     gemini = Gemini(keys, setting("GEMINI_MODEL") or DEFAULT_MODEL)
@@ -220,55 +231,75 @@ def classify_new(db, topics: list[str], problems: list[str]) -> None:
     problem = ", ".join(sorted(gemini.problems))
     if problem:
         logging.warning("Gemini was unavailable for some reviews (%s); they will be tried again on the next run", problem)
+    save_status(db, to_group, to_translate, problem)
+
+
+def save_status(db, to_group: int, to_translate: int, problem: str) -> None:
     with db:
         db.execute("INSERT OR REPLACE INTO ai_status VALUES (1,?,?,?,?)", (store.now(), to_group, to_translate, problem))
 
 
+def unlabelled(db, version: str) -> list:
+    return db.execute("SELECT fingerprint, liked, disliked FROM reviews WHERE (liked<>'' OR disliked<>'') "
+                      "AND fingerprint NOT IN (SELECT fingerprint FROM ai_topics WHERE version=?)", (version,)).fetchall()
+
+
+def untranslated(db) -> list:
+    return db.execute("SELECT fingerprint, language, title, liked, disliked FROM reviews JOIN ai_topics "
+                      "USING (fingerprint) WHERE language NOT IN ('', 'en') "
+                      "AND fingerprint NOT IN (SELECT fingerprint FROM translations)").fetchall()
+
+
 def label_new(db, gemini: Gemini, topics: list[str], problems: list[str]) -> int:
     """Returns how many reviews are still waiting for topics."""
-    version = hashlib.sha256((PROMPT + json.dumps([topics, problems])).encode()).hexdigest()[:12]
-    waiting = db.execute("SELECT fingerprint, liked, disliked FROM reviews WHERE (liked<>'' OR disliked<>'') "
-                         "AND fingerprint NOT IN (SELECT fingerprint FROM ai_topics WHERE version=?)",
-                         (version,)).fetchall()
+    version = version_of(topics, problems)
+    waiting = unlabelled(db, version)
     names, details = ({"type": "ARRAY", "items": {"type": "STRING", "enum": allowed}} for allowed in (topics, problems))
     fields = {"praise": names, "complaints": names, "problems": details, "language": TEXT}
     saved = 0
     for pairs in gemini.answers(waiting, ("liked", "disliked"), BATCH, PROMPT, fields):
-        rows = []
-        for review, answer in pairs:
-            # An empty box can't contain praise or a complaint, whatever the model says.
-            found = [[t for t in topics if review[box] and t in (answer.get(kind) or [])]
-                     for box, kind in (("liked", "praise"), ("disliked", "complaints"))]
-            exact = answer.get("problems")
-            # Left empty when Gemini didn't say, so that keywords are used instead.
-            exact = json.dumps([p for p in problems if review["disliked"] and p in exact]) if isinstance(exact, list) else ""
-            code = answer.get("language")
-            code = code if isinstance(code, str) and re.fullmatch(r"[a-z]{2,3}", code) else ""
-            rows.append((review["fingerprint"], gemini.model, *map(json.dumps, found), exact, version, code))
-        with db:
-            db.executemany("INSERT OR REPLACE INTO ai_topics (fingerprint, model, praise, complaints, problems, version, "
-                           "language) VALUES (?,?,?,?,?,?,?)", rows)
-        saved += len(rows)
+        saved += save_labels(db, pairs, topics, problems, gemini.model, version)
     if waiting:
         logging.info("Gemini (%s) grouped %d of %d comments", gemini.model, saved, len(waiting))
     return len(waiting) - saved
 
 
+def save_labels(db, pairs: list, topics: list[str], problems: list[str], model: str, version: str) -> int:
+    """Check and save the answers for (review, answer) pairs."""
+    rows = []
+    for review, answer in pairs:
+        # An empty box can't contain praise or a complaint, whatever the model says.
+        found = [[t for t in topics if review[box] and t in (answer.get(kind) or [])]
+                 for box, kind in (("liked", "praise"), ("disliked", "complaints"))]
+        exact = answer.get("problems")
+        # Left empty when Gemini didn't say, so that keywords are used instead.
+        exact = json.dumps([p for p in problems if review["disliked"] and p in exact]) if isinstance(exact, list) else ""
+        code = answer.get("language")
+        code = code if isinstance(code, str) and re.fullmatch(r"[a-z]{2,3}", code) else ""
+        rows.append((review["fingerprint"], model, *map(json.dumps, found), exact, version, code))
+    with db:
+        db.executemany("INSERT OR REPLACE INTO ai_topics (fingerprint, model, praise, complaints, problems, version, "
+                       "language) VALUES (?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+
 def translate_new(db, gemini: Gemini) -> int:
     """Returns how many reviews are still waiting for a translation."""
-    waiting = db.execute("SELECT fingerprint, language, title, liked, disliked FROM reviews JOIN ai_topics "
-                         "USING (fingerprint) WHERE language NOT IN ('', 'en') "
-                         "AND fingerprint NOT IN (SELECT fingerprint FROM translations)").fetchall()
+    waiting = untranslated(db)
     saved = 0
     for pairs in gemini.answers(waiting, BOXES, TRANSLATE_BATCH, TRANSLATE_PROMPT, dict.fromkeys(BOXES, TEXT)):
-        rows = [(r["fingerprint"], r["language"], *(answer[box].strip() if r[box] else "" for box in BOXES))
-                for r, answer in pairs if all(usable(r[box], answer.get(box)) for box in BOXES)]
-        with db:
-            db.executemany("INSERT OR REPLACE INTO translations VALUES (?,?,?,?,?)", rows)
-        saved += len(rows)
+        saved += save_translations(db, pairs)
     if waiting:
         logging.info("Gemini (%s) translated %d of %d reviews", gemini.model, saved, len(waiting))
     return len(waiting) - saved
+
+
+def save_translations(db, pairs: list) -> int:
+    rows = [(r["fingerprint"], r["language"], *(answer[box].strip() if r[box] else "" for box in BOXES))
+            for r, answer in pairs if all(usable(r[box], answer.get(box)) for box in BOXES)]
+    with db:
+        db.executemany("INSERT OR REPLACE INTO translations VALUES (?,?,?,?,?)", rows)
+    return len(rows)
 
 
 def usable(original: str, english) -> bool:
@@ -278,3 +309,45 @@ def usable(original: str, english) -> bool:
     # One Chinese, Japanese or Korean character often becomes a whole English word.
     length = sum(5 if ord(c) > 0x2E80 else 1 for c in original)
     return isinstance(english, str) and 0 < len(english.strip()) <= 1.6 * length + 30
+
+
+def answers_file(path) -> Path:
+    """Gemini's answers are kept next to the exported reviews, under the same name."""
+    return Path(path).with_suffix(".gemini.json")
+
+
+def export_answers(db, path, topics: list[str], problems: list[str]) -> int:
+    """Save Gemini's up-to-date answers, so that an import elsewhere doesn't have to ask again."""
+    prepare(db)
+    version = version_of(topics, problems)
+    rows = db.execute("SELECT a.*, t.title, t.liked, t.disliked FROM ai_topics a LEFT JOIN translations t USING (fingerprint) "
+                      "WHERE version=? ORDER BY fingerprint", (version,)).fetchall()
+    if not rows:
+        return 0
+    answers = [{"fingerprint": r["fingerprint"], "language": r["language"],
+                **{kind: json.loads(r[kind] or "[]") for kind in ("praise", "complaints", "problems")},
+                **({box: r[box] for box in BOXES} if r["title"] is not None else {})} for r in rows]
+    # One review per line, so that changes are easy to compare.
+    lines = ",\n".join(json.dumps(a, ensure_ascii=False) for a in answers)
+    answers_file(path).write_text(f'{{"model": {json.dumps(rows[0]["model"])}, "version": "{version}", "answers": [\n{lines}\n]}}\n',
+                                  encoding="utf-8", newline="\n")
+    return len(answers)
+
+
+def import_answers(db, path, topics: list[str], problems: list[str]) -> int:
+    """Load answers saved by export_answers for reviews that have none yet, with the same checks as Gemini's own replies."""
+    prepare(db)
+    try:
+        data = json.loads(answers_file(path).read_text(encoding="utf-8"))
+        model, version = str(data["model"]), str(data["version"])
+        answers = {a["fingerprint"]: a for a in data["answers"] if isinstance(a, dict) and isinstance(a.get("fingerprint"), str)}
+    except (OSError, ValueError, LookupError, TypeError):
+        return 0
+    new = db.execute("SELECT fingerprint, liked, disliked FROM reviews "
+                     "WHERE fingerprint NOT IN (SELECT fingerprint FROM ai_topics)").fetchall()
+    saved = save_labels(db, [(r, answers[r["fingerprint"]]) for r in new if r["fingerprint"] in answers],
+                        topics, problems, model, version)
+    save_translations(db, [(r, answers[r["fingerprint"]]) for r in untranslated(db) if r["fingerprint"] in answers])
+    if saved:
+        save_status(db, len(unlabelled(db, version_of(topics, problems))), len(untranslated(db)), "")
+    return saved

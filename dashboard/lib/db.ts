@@ -18,8 +18,14 @@ export type Run = {
 /** How the last run with Gemini went, and how many reviews it still has to do. */
 export type AiStatus = { finishedAt: string; toGroup: number; toTranslate: number; problem: string };
 
+export type Data = {
+  reviews: Review[]; updates: Update[]; runs: Run[]; ai: AiStatus | null;
+  /** In the online demo, the date of its newest review. It never collects, so it shouldn't warn about missing updates. */
+  demoUntil: string | null;
+};
+
 /** Reads everything the dashboard needs, once per page view, or returns null if nothing has been collected yet. */
-export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: Run[]; ai: AiStatus | null } | null => {
+export const loadData = cache((): Data | null => {
   if (!existsSync(/* turbopackIgnore: true */ DB_PATH)) return null;
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
@@ -76,7 +82,8 @@ export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: 
     const s = hasStatus ? db.prepare("SELECT * FROM ai_status").get() : undefined;
     const ai = s ? { finishedAt: String(s.finished_at), toGroup: Number(s.to_group), toTranslate: Number(s.to_translate),
       problem: String(s.problem) } : null;
-    return { reviews, updates, runs, ai };
+    const demoUntil = process.env.DEMO === "1" ? reviews.map((r) => r.date).sort().at(-1) ?? null : null;
+    return { reviews, updates, runs, ai, demoUntil };
   } finally {
     db.close();
   }

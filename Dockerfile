@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY collector collector
-COPY data/sample_reviews.csv data/
+COPY data/sample_reviews.csv data/sample_reviews.gemini.json data/
 # The collector's usual database mode needs a folder it can write to, and the demo only reads.
 RUN python -m collector import data/sample_reviews.csv \
  && python -c "import sqlite3; print(sqlite3.connect('data/reviews.db').execute('PRAGMA journal_mode=DELETE').fetchone())"
@@ -18,7 +18,7 @@ COPY dashboard .
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22-slim
-ENV NODE_ENV=production PORT=10000
+ENV NODE_ENV=production PORT=10000 DEMO=1
 WORKDIR /app/dashboard
 COPY --from=build /app/dashboard .
 COPY --from=data /app/data/reviews.db ../data/reviews.db

@@ -1,7 +1,7 @@
 // One week on one page, to print or save as a PDF for a weekly meeting.
 
 import type { Metadata } from "next";
-import { Card, Change, CommentRow, DataWarning, NoData, PageHead, TopicIcon } from "../../components/bits";
+import { Card, Change, CommentRow, DataNote, NoData, PageHead, TopicIcon } from "../../components/bits";
 import { PrintButton, PropertySelect, WeekSelect } from "../../components/filter-bar";
 import { loadData } from "../../lib/db";
 import { count, day, percent, period, rating, shareOf } from "../../lib/format";
@@ -33,7 +33,7 @@ export default async function Page({ searchParams }: PageProps<"/report">) {
         <WeekSelect value={r.from} weeks={weeks.map((w, i) => ({ value: w, label: `${day(w)} – ${day(addDays(w, 6))}${i ? "" : " (so far)"}` }))} />
         <PrintButton />
       </PageHead>
-      <DataWarning updates={data.updates} />
+      <DataNote data={data} />
 
       <p className="summary">
         {thisWeek.count === 0 ? "No reviews were posted this week." : <>

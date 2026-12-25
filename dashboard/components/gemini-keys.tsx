@@ -31,7 +31,7 @@ export function GeminiKeys({ mainKey, keys, access, most }: {
             )}
           </li>
         ))}
-        {!mainKey && keys.length === 0 && <li className="note">No key yet, so topics come from keywords and reviews aren&apos;t translated.</li>}
+        {!mainKey && keys.length === 0 && <li className="note">No key yet, so new comments get topics from keywords and aren&apos;t translated.</li>}
       </ol>
       {access === "blocked" ? (
         <p className="note">Keys can only be changed on the computer that runs the dashboard, or with a settings password.</p>

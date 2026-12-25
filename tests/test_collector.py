@@ -192,6 +192,7 @@ def test_topics(text, expected):
 @pytest.mark.parametrize("text, expected", [
     ("Shower mouldy", ["Bathrooms"]),
     ("Absolutely boiling, the aircon was broken", ["Air conditioning and heating"]),
+    ("The room was so hot", ["Air conditioning and heating"]),
     ("No hot water in the hotel", ["Bathrooms"]),  # not about the heat
     ("A kettle but no cups", ["Kitchen and meals"]),
     ("There was no lift", ["Lifts and stairs"]),
@@ -222,6 +223,23 @@ def test_a_problem_is_saved_with_the_words_that_mention_it(db):
     excerpt = db.execute("SELECT excerpt FROM review_problems").fetchone()[0]
     assert "guest was assaulted in the hallway" in excerpt and len(excerpt) < 220
     assert excerpt.startswith("…") and excerpt.endswith("…")
+
+
+def test_a_translated_review_is_quoted_in_english(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Camera sporca. Sono stato derubato.")))
+    found = [{**labelled()[0], "problems": ["Theft"]}]
+    fake_gemini(monkeypatch, found, [{"id": 0, "title": "Good", "liked": "", "disliked": "Dirty room. I was robbed."}])
+    topics.classify_all(db)
+    assert db.execute("SELECT excerpt FROM review_problems").fetchone()[0] == "Dirty room. I was robbed."
+
+
+def test_a_problem_only_gemini_recognised_is_still_quoted(db, monkeypatch):
+    text = "The room was small. " * 20 + "A man kept asking questions and I felt uncomfortable. " + "No towels. " * 20
+    booking.collect(db, PROP, CUTOFF, site(card(9, disliked=text)))
+    assert "Personal safety" not in found_problems(db)  # too vague for keywords alone
+    fake_gemini(monkeypatch, [{**labelled("en")[0], "problems": ["Personal safety"]}])
+    assert found_problems(db) == ["Personal safety"]
+    assert "felt uncomfortable" in db.execute("SELECT excerpt FROM review_problems").fetchone()[0]
 
 
 def test_topics_follow_the_liked_and_disliked_boxes(db):
@@ -413,6 +431,65 @@ def test_unusable_translations_are_dropped_and_tried_again_next_time(db, monkeyp
     assert db.execute("SELECT topic FROM review_topics").fetchone()[0] == "Cleanliness"
     fake_gemini(monkeypatch, [{"id": 0, "title": "Good", "liked": "", "disliked": "Dirty"}])
     assert translations(db) == [("Good", "", "Dirty")]
+
+
+def exported(db, monkeypatch, tmp_path):
+    """A translated review, exported together with Gemini's answers."""
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Derubato")))
+    fake_gemini(monkeypatch, [{**labelled(complaints=["Safety and security"])[0], "problems": ["Theft"]}],
+                [{"id": 0, "title": "Good", "liked": "", "disliked": "Robbed"}])
+    topics.classify_all(db)
+    store.export_file(db, tmp_path / "out.csv")
+    assert topics.export_answers(db, tmp_path / "out.csv") == 1
+    return tmp_path / "out.csv"
+
+
+def load(path):
+    """Import a file into an empty database, as the import command does."""
+    other = store.connect(":memory:")
+    store.import_file(other, path)
+    topics.import_answers(other, path)
+    topics.classify_all(other)
+    return other
+
+
+def test_exported_answers_are_loaded_without_asking_gemini_again(db, monkeypatch, tmp_path):
+    path = exported(db, monkeypatch, tmp_path)
+    sent = fake_gemini(monkeypatch)
+    other = load(path)
+    assert sent == []
+    assert translations(other) == [("Good", "", "Robbed")]
+    assert found_topics(other) == {("Safety and security", "complaint")} and found_problems(other) == ["Theft"]
+    assert tuple(other.execute("SELECT to_group, to_translate, problem FROM ai_status").fetchone()) == (0, 0, "")
+    other.close()
+
+
+@pytest.mark.parametrize("content", [None, "", "[]", "{}", '{"version": "x", "model": "m", "answers": [1, {}, {"fingerprint": 5}]}'])
+def test_a_missing_or_damaged_answers_file_is_ignored(db, monkeypatch, tmp_path, content):
+    path = exported(db, monkeypatch, tmp_path)
+    answers = path.with_suffix(".gemini.json")
+    answers.unlink()
+    if content is not None:
+        answers.write_text(content, encoding="utf-8")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    other = load(path)
+    assert total(other) == 1 and translations(other) == []
+    other.close()
+
+
+def test_answers_from_a_file_are_checked_and_never_replace_newer_ones(db, monkeypatch, tmp_path):
+    path = exported(db, monkeypatch, tmp_path)
+    answers = path.with_suffix(".gemini.json")
+    data = json.loads(answers.read_text(encoding="utf-8"))
+    data["answers"][0].update(complaints=["Made up", "Noise"], problems=["Made up"], title="x" * 500)
+    data["answers"].append({**data["answers"][0], "fingerprint": "not a review"})
+    answers.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    other = load(path)
+    assert found_topics(other) == {("Noise", "complaint")} and found_problems(other) == [] and translations(other) == []
+    other.close()
+    topics.import_answers(db, path)
+    assert found_problems(db) == ["Theft"]
 
 
 def test_database_from_before_translations_is_upgraded(db, monkeypatch):

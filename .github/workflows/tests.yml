@@ -81,6 +81,8 @@ jobs:
           done
           curl -s http://localhost:10000/data > data.html
           grep -q "487 reviews" data.html
+          grep -q "Demo with sample reviews" data.html
+          curl -s "http://localhost:10000/reviews?range=26&topic=Theft" | grep -q "Translated from"
           grep -q "Keys can only be changed on the computer" data.html
       - if: always()
         run: docker logs demo

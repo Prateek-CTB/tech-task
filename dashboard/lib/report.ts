@@ -119,7 +119,7 @@ const isUrgent = (r: Review) => r.problems.some((p) => URGENT_PROBLEMS.includes(
 export function alert(r: Review) {
   const problems = [...URGENT_PROBLEMS].reverse().filter((p) => r.problems.includes(p));
   const full = r.translation?.disliked || r.disliked;
-  return { problems, text: (!r.translation && r.excerpts?.[problems[0]]) || full };
+  return { problems, text: r.excerpts?.[problems[0]] || full };
 }
 const newest = (a: Review, b: Review) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id);
 

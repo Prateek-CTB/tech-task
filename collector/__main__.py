@@ -34,6 +34,9 @@ def cmd_collect(args) -> int:
 def cmd_import(args) -> int:
     db = store.connect()
     result = store.import_file(db, args.file)
+    answers = topics.import_answers(db, args.file)
+    if answers:
+        logging.info("%d of Gemini's saved answers loaded", answers)
     topics.classify_all(db)
     logging.info("%d rows read, %d new reviews added, %d rejected",
                  result["rows"], result["added"], len(result["errors"]))
@@ -43,7 +46,9 @@ def cmd_import(args) -> int:
 
 
 def cmd_export(args) -> int:
-    logging.info("%d reviews written to %s", store.export_file(store.connect(), args.file), args.file)
+    db = store.connect()
+    logging.info("%d reviews written to %s", store.export_file(db, args.file), args.file)
+    logging.info("%d of Gemini's answers written next to it", topics.export_answers(db, args.file))
     return 0
 
 
