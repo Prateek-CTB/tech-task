@@ -2,11 +2,13 @@
 
 Cards copy Booking.com's real markup, with made-up guests and text. No network needed.
 """
+import io
 import json
+import urllib.error
 
 import pytest
 
-from collector import booking, store, topics
+from collector import booking, gemini, store, topics
 
 PROP = "olympic-paddington"
 CUTOFF = "2026-01-01"
@@ -32,6 +34,11 @@ def site(*pages, count=None):
         if isinstance(page, Exception):
             raise page
         yield page
+
+
+@pytest.fixture(autouse=True)
+def no_real_key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")  # tests never use the key in .env
 
 
 @pytest.fixture
@@ -185,3 +192,48 @@ def test_topics_follow_the_liked_and_disliked_boxes(db):
     found = {(r["topic"], r["kind"]) for r in db.execute("SELECT * FROM review_topics")}
     assert found == {("Cleanliness", "praise"), ("Noise", "complaint")}
     assert db.execute("SELECT COUNT(*) FROM review_topics").fetchone()[0] == 2
+
+
+def fake_gemini(monkeypatch, *replies):
+    """Answers each request with the next reply (a list, or an HTTP error code) and records what was sent."""
+    sent, queue = [], list(replies)
+
+    def urlopen(request, timeout):
+        sent.append(json.loads(request.data)["contents"][0]["parts"][0]["text"])
+        reply = queue.pop(0)
+        if isinstance(reply, int):
+            raise urllib.error.HTTPError(request.full_url, reply, "", {}, None)
+        return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}]}).encode())
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gemini.time, "sleep", lambda _s: None)
+    return sent
+
+
+def found_topics(db):
+    topics.classify_all(db)
+    return {(r["topic"], r["kind"]) for r in db.execute("SELECT * FROM review_topics")}
+
+
+def test_gemini_answers_replace_keywords_and_are_asked_for_once(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca", name="Secret Name")))
+    # Praise is dropped because the guest left "liked" empty; the unknown topic and id are ignored.
+    sent = fake_gemini(monkeypatch, [{"id": 0, "praise": ["Staff"], "complaints": ["Cleanliness", "Aliens"]},
+                                     {"id": 7, "praise": [], "complaints": ["Noise"]}])
+    assert found_topics(db) == {("Cleanliness", "complaint")}
+    assert found_topics(db) == {("Cleanliness", "complaint")}  # no second request
+    assert len(sent) == 1 and "Sporca" in sent[0] and "Secret" not in sent[0]
+
+
+def test_gemini_temporary_error_is_retried(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    fake_gemini(monkeypatch, 503, [{"id": 0, "praise": [], "complaints": ["Cleanliness"]}])
+    assert found_topics(db) == {("Cleanliness", "complaint")}
+
+
+@pytest.mark.parametrize("replies", [(400,), (429, 429, 429), ("not a list",) * 3, ([],)])
+def test_keywords_take_over_when_gemini_fails(db, monkeypatch, replies):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Noisy")))
+    fake_gemini(monkeypatch, *replies)
+    assert found_topics(db) == {("Noise", "complaint")}

@@ -84,7 +84,7 @@ function Topics({ title, note, data, kind, filters }: {
         </ul>
       )}
       {data.unmatched > 0 && (
-        <p className="note">{data.unmatched} didn&apos;t fit a topic, for example because they aren&apos;t in English.</p>
+        <p className="note">{data.unmatched} didn&apos;t fit any of these topics.</p>
       )}
     </section>
   );

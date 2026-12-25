@@ -1,10 +1,13 @@
-"""Groups review comments into operational topics using keywords.
+"""Groups review comments into operational topics: Gemini's answer where there is one, otherwise keywords.
 
 Booking.com asks guests separately what they liked and disliked, so the box a word appears in
 tells us whether it is praise or a complaint: "clean" under "disliked" is about poor cleanliness.
-English only; comments in other languages are left without a topic.
+Keywords are English only; without Gemini, comments in other languages are left without a topic.
 """
+import json
 import re
+
+from . import gemini
 
 # Each entry matches from the start of a word, so "nois" covers noise, noisy and noises.
 # Entries ending in "$" match the whole word only.
@@ -54,12 +57,15 @@ def find_topics(text: str) -> list[str]:
 
 
 def classify_all(db) -> int:
-    """Recalculate every topic, so keyword changes also apply to old reviews."""
+    """Ask Gemini about new comments, then rebuild every topic so keyword changes reach old reviews too."""
     db.executescript(SCHEMA)
-    rows = [(r["fingerprint"], topic, kind)
-            for r in db.execute("SELECT fingerprint, liked, disliked FROM reviews").fetchall()
-            for kind, field in (("praise", "liked"), ("complaint", "disliked"))
-            for topic in find_topics(r[field])]
+    gemini.classify_new(db, list(KEYWORDS))
+    rows = []
+    for r in db.execute("SELECT r.fingerprint, liked, disliked, praise, complaints FROM reviews r "
+                        "LEFT JOIN ai_topics USING (fingerprint)").fetchall():
+        for kind, box, answer in (("praise", "liked", "praise"), ("complaint", "disliked", "complaints")):
+            found = find_topics(r[box]) if r[answer] is None else json.loads(r[answer])
+            rows += [(r["fingerprint"], topic, kind) for topic in found]
     with db:
         db.execute("DELETE FROM review_topics")
         db.executemany("INSERT INTO review_topics VALUES (?,?,?)", rows)
