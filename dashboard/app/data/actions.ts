@@ -26,7 +26,7 @@ export async function changeKeys(_previous: Result, form: FormData): Promise<Res
   const field = (name: string) => String(form.get(name) ?? "").trim();
   const level = access(await headers());
   if (level === "blocked") return failed("Keys can only be changed on the computer that runs the dashboard, or with a settings password.");
-  if (level === "password" && !passwordMatches(field("password"))) {
+  if (level === "password" && !passwordMatches("SETTINGS_PASSWORD", field("password"))) {
     await new Promise((done) => setTimeout(done, 1000)); // slows down guessing
     return failed("That password isn't right.");
   }

@@ -13,7 +13,7 @@ const folder = () => (process.env.REVIEWS_DB ? path.dirname(process.env.REVIEWS_
 const file = () => path.join(folder(), "gemini_keys.json");
 
 /** Reads a setting from the environment or the project's .env file, as the collector does. */
-function setting(name: string): string {
+export function setting(name: string): string {
   if (process.env[name] !== undefined) return process.env[name]!.trim();
   try {
     const text = readFileSync(/* turbopackIgnore: true */ path.join(ROOT, ".env"), "utf8");
@@ -60,7 +60,7 @@ export const addKey = (key: string) => writeKeys([...readKeys(), key]);
 export const removeKey = (id: string) => writeKeys(readKeys().filter((key) => idOf(key) !== id));
 
 /**
- * The dashboard has no login, so keys can only be changed on the computer it runs on, or with SETTINGS_PASSWORD
+ * Everyone who can open the dashboard can read it, so keys can only be changed on the computer it runs on, or with SETTINGS_PASSWORD
  * from .env. A request can lie about the address it asked for, so that alone isn't trusted: the dashboard must also
  * have been started for this computer only, as `npm start` does, and the request must not have been passed on by a proxy.
  */
@@ -71,4 +71,5 @@ export function access(headers: { get(name: string): string | null }): "open" | 
   return local ? "open" : "blocked";
 }
 
-export const passwordMatches = (given: string) => timingSafeEqual(digest(given), digest(setting("SETTINGS_PASSWORD")));
+export const passwordMatches = (name: "SETTINGS_PASSWORD" | "SITE_PASSWORD", given: string) =>
+  timingSafeEqual(digest(given), digest(setting(name)));

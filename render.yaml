@@ -1,0 +1,11 @@
+# Puts a demo online on Render's free plan. See "Put a demo online" in the README.
+services:
+  - type: web
+    name: hotel-review-insights
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: SITE_PASSWORD
+        generateValue: true # Render makes one up; see or change it under Environment

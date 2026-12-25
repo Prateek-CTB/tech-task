@@ -1,0 +1,10 @@
+*
+!requirements.txt
+!collector
+!data/sample_reviews.csv
+!dashboard
+**/__pycache__
+**/node_modules
+**/.next
+**/.env*
+**/*.tsbuildinfo
