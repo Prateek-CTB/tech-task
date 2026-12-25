@@ -11,8 +11,16 @@ export const moment = (iso: string) => new Date(iso).toLocaleString("en-AU",
 export const percent = (share: number) => `${Math.round(share * 100)}%`;
 export const points = (share: number) => count(Math.round(share * 100), "pt");
 export const count = (n: number, noun = "review") => `${n.toLocaleString("en-AU")} ${noun}${n === 1 ? "" : "s"}`;
+/** With fewer comments than this, "1 of 2" is more honest than "50%". */
+const ENOUGH_FOR_SHARE = 5;
+export const shareOf = (n: number, total: number) => (total >= ENOUGH_FOR_SHARE ? percent(n / total) : total ? `${n} of ${total}` : "–");
+/** Shortens a comment at the end of a word. */
+export const clip = (text: string, most: number) =>
+  (text.length <= most ? text : `${text.slice(0, most).replace(/[\s,.;:!-]+\S*$/, "")}…`);
+/** Puts a comment in quotation marks, and any inside it in single ones. */
+export const quoted = (text: string) => `“${text.replace(/[“”"]/g, "'")}”`;
 export const rating = (value: number | null) => value?.toFixed(1) ?? "–";
-export const period = (f: Filters) => `${day(f.from, f.from.slice(0, 4) !== f.to.slice(0, 4))} – ${day(f.to, true)}`;
+export const period = (f: { from: string; to: string }) => `${day(f.from, f.from.slice(0, 4) !== f.to.slice(0, 4))} – ${day(f.to, true)}`;
 
 /** A link that keeps the current dates and property, plus any changes. */
 export function link(path: string, filters: Filters, changes: Record<string, string> = {}) {

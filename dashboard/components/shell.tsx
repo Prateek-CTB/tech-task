@@ -1,16 +1,18 @@
 "use client";
 // The frame around every screen: sidebar, top bar and, on phones, a tab bar.
 
-import { Building2, Database, LayoutDashboard, MessageSquareText, Moon, PanelLeft, Sun, Tags, type LucideIcon } from "lucide-react";
+import { Building2, Database, FileText, LayoutDashboard, MessageSquareText, Moon, PanelLeft, Sun, Tags, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 
-const PAGES: { path: string; label: string; short: string; icon: LucideIcon; byProperty?: boolean }[] = [
+const PAGES: { path: string; label: string; short: string; icon: LucideIcon; byProperty?: boolean; phone?: boolean }[] = [
   { path: "/", label: "Overview", short: "Overview", icon: LayoutDashboard, byProperty: true },
   { path: "/properties", label: "Properties", short: "Properties", icon: Building2 },
   { path: "/topics", label: "Topics", short: "Topics", icon: Tags, byProperty: true },
   { path: "/reviews", label: "Reviews", short: "Reviews", icon: MessageSquareText, byProperty: true },
+  // Left out of the phone tab bar, which has no room for a sixth tab. The Overview links to it.
+  { path: "/report", label: "Weekly report", short: "Report", icon: FileText, byProperty: true, phone: false },
   { path: "/data", label: "Data status", short: "Data", icon: Database },
 ];
 
@@ -94,7 +96,7 @@ export function Shell({ scores, updated, stale, children }: {
       </div>
 
       <nav aria-label="Main" className="tabbar">
-        {PAGES.map(({ path: target, short, icon: Icon }) => (
+        {PAGES.filter((p) => p.phone !== false).map(({ path: target, short, icon: Icon }) => (
           <Link key={target} href={to(target)} aria-current={path === target ? "page" : undefined}>
             <Icon size={20} aria-hidden />{short}
           </Link>

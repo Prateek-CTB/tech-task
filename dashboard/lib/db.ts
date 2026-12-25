@@ -15,8 +15,11 @@ export type Run = {
   id: number; property: string; source: string; finishedAt: string | null; status: string; added: number; rejected: number;
 };
 
+/** How the last run with Gemini went, and how many reviews it still has to do. */
+export type AiStatus = { finishedAt: string; toGroup: number; toTranslate: number; problem: string };
+
 /** Reads everything the dashboard needs, once per page view, or returns null if nothing has been collected yet. */
-export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: Run[] } | null => {
+export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: Run[]; ai: AiStatus | null } | null => {
   if (!existsSync(/* turbopackIgnore: true */ DB_PATH)) return null;
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
@@ -34,6 +37,11 @@ export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: 
         language: String(row.language), title: String(row.title), liked: String(row.liked), disliked: String(row.disliked),
       });
     }
+    const problems = new Map<string, Record<string, string>>();
+    const hasProblems = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'review_problems'").get();
+    for (const row of hasProblems ? db.prepare("SELECT * FROM review_problems").all() : []) {
+      problems.set(String(row.fingerprint), { ...problems.get(String(row.fingerprint)), [String(row.problem)]: String(row.excerpt) });
+    }
     const reviews = db.prepare("SELECT * FROM reviews").all().map((r): Review => ({
       id: String(r.fingerprint), property: String(r.property), date: String(r.review_date), score: Number(r.score),
       title: String(r.title ?? ""), liked: String(r.liked ?? ""), disliked: String(r.disliked ?? ""),
@@ -41,6 +49,7 @@ export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: 
       stayMonth: String(r.stay_month ?? ""), traveller: String(r.traveller_type ?? ""),
       country: String(r.country ?? ""),
       ...(topics.get(String(r.fingerprint)) ?? { praise: [], complaints: [] }),
+      problems: Object.keys(problems.get(String(r.fingerprint)) ?? {}), excerpts: problems.get(String(r.fingerprint)) ?? {},
       translation: translations.get(String(r.fingerprint)),
     }));
     const updates = db.prepare(`
@@ -63,7 +72,11 @@ export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: 
       id: Number(r.id), property: String(r.property), source: String(r.source), status: String(r.status),
       finishedAt: r.finished_at === null ? null : String(r.finished_at), added: Number(r.added), rejected: Number(r.rejected),
     }));
-    return { reviews, updates, runs };
+    const hasStatus = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'ai_status'").get();
+    const s = hasStatus ? db.prepare("SELECT * FROM ai_status").get() : undefined;
+    const ai = s ? { finishedAt: String(s.finished_at), toGroup: Number(s.to_group), toTranslate: Number(s.to_translate),
+      problem: String(s.problem) } : null;
+    return { reviews, updates, runs, ai };
   } finally {
     db.close();
   }

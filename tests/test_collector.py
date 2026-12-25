@@ -37,8 +37,9 @@ def site(*pages, count=None):
 
 
 @pytest.fixture(autouse=True)
-def no_real_key(monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "")  # tests never use the key in .env
+def no_real_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(gemini, "KEYS_FILE", tmp_path / "gemini_keys.json")
 
 
 @pytest.fixture
@@ -188,6 +189,41 @@ def test_topics(text, expected):
     assert topics.find_topics(text) == expected
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("Shower mouldy", ["Bathrooms"]),
+    ("Absolutely boiling, the aircon was broken", ["Air conditioning and heating"]),
+    ("No hot water in the hotel", ["Bathrooms"]),  # not about the heat
+    ("A kettle but no cups", ["Kitchen and meals"]),
+    ("There was no lift", ["Lifts and stairs"]),
+    ("Shower gel was almost empty", ["Towels and toiletries"]),
+    ("Needed a bigger locker", ["Lockers and power points"]),
+    ("Cockroaches in the fridge", ["Kitchen and meals", "Pests"]),
+    ("Someone stole my charger", ["Lockers and power points", "Theft"]),
+    ("I did not feel safe", ["Personal safety"]),
+    ("Safe and quiet area", []),
+    ("Cleaners walked in without knocking", ["Locks and privacy"]),
+    ("Shared bathroom had broken key lock", ["Bathrooms", "Locks and privacy"]),
+    ("The door code was clocking errors", []),  # not "lock"
+])
+def test_specific_problems(text, expected):
+    assert topics.find_problems(text) == expected
+
+
+def test_problems_come_only_from_complaints(db):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="Great shower", disliked="Cockroaches")))
+    assert found_problems(db) == ["Pests"]
+    assert found_problems(db) == ["Pests"]
+
+
+def test_a_problem_is_saved_with_the_words_that_mention_it(db):
+    long = "The room was dirty. " * 20 + "A guest was assaulted in the hallway. " + "Never again. " * 20
+    booking.collect(db, PROP, CUTOFF, site(card(9, disliked=long)))
+    assert found_problems(db) == ["Personal safety"]
+    excerpt = db.execute("SELECT excerpt FROM review_problems").fetchone()[0]
+    assert "guest was assaulted in the hallway" in excerpt and len(excerpt) < 220
+    assert excerpt.startswith("…") and excerpt.endswith("…")
+
+
 def test_topics_follow_the_liked_and_disliked_boxes(db):
     booking.collect(db, PROP, CUTOFF, site(card(9, liked="Clean", disliked="Noisy")))
     for _ in range(2):  # running it again must not duplicate anything
@@ -197,17 +233,27 @@ def test_topics_follow_the_liked_and_disliked_boxes(db):
     assert db.execute("SELECT COUNT(*) FROM review_topics").fetchone()[0] == 2
 
 
+class Sent(list):
+    """The text of each request, and the key it was sent with."""
+    def __init__(self):
+        super().__init__()
+        self.keys = []
+
+
 def fake_gemini(monkeypatch, *replies):
     """Answers each request with the next reply (a list, or an HTTP error code) and records what was sent."""
-    sent, queue = [], list(replies)
+    sent, queue = Sent(), list(replies)
 
     def urlopen(request, timeout):
+        sent.keys.append(request.get_header("X-goog-api-key"))
         sent.append(json.loads(request.data)["contents"][0]["parts"][0]["text"])
         reply = queue.pop(0)
         if isinstance(reply, int):
             raise urllib.error.HTTPError(request.full_url, reply, "", {}, io.BytesIO(b"{}"))
         if reply == "daily limit":
             raise urllib.error.HTTPError(request.full_url, 429, "", {}, io.BytesIO(b'{"quotaId": "RequestsPerDay"}'))
+        if reply == "bad key":
+            raise urllib.error.HTTPError(request.full_url, 400, "", {}, io.BytesIO(b'{"reason": "API_KEY_INVALID"}'))
         return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}]}).encode())
 
     monkeypatch.setenv("GEMINI_API_KEY", "test")
@@ -219,6 +265,20 @@ def fake_gemini(monkeypatch, *replies):
 def found_topics(db):
     topics.classify_all(db)
     return {(r["topic"], r["kind"]) for r in db.execute("SELECT * FROM review_topics")}
+
+
+def found_problems(db):
+    topics.classify_all(db)
+    return [r["problem"] for r in db.execute("SELECT problem FROM review_problems ORDER BY problem")]
+
+
+def test_gemini_problems_replace_keywords_only_when_it_answered(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Scarafaggi, shower")))
+    fake_gemini(monkeypatch, [{"id": 0, "praise": [], "complaints": ["Cleanliness"], "language": "en"}])
+    assert found_problems(db) == ["Bathrooms"]  # an answer without problems, as before they were added
+    monkeypatch.setattr(gemini, "PROMPT", gemini.PROMPT + "Changed")
+    fake_gemini(monkeypatch, [{"id": 0, "praise": [], "complaints": [], "problems": ["Pests", "Aliens"], "language": "en"}])
+    assert found_problems(db) == ["Pests"]
 
 
 def test_gemini_answers_replace_keywords_and_are_asked_for_once(db, monkeypatch):
@@ -253,6 +313,43 @@ def test_nothing_more_is_sent_once_the_daily_limit_is_reached(db, monkeypatch):
     assert len(sent) == 1
 
 
+@pytest.mark.parametrize("problem", ["daily limit", "bad key", 403])
+def test_the_next_key_takes_over(db, monkeypatch, problem):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    gemini.KEYS_FILE.write_text('["second", "test", 5]')  # added in the dashboard; repeats and rubbish are ignored
+    sent = fake_gemini(monkeypatch, problem, labelled(), [{"id": 0, "title": "Good", "liked": "", "disliked": "Dirty"}])
+    assert translations(db) == [("Good", "", "Dirty")]
+    assert sent.keys == ["test", "second", "second"]  # the first key isn't tried again
+
+
+def test_a_key_added_in_the_dashboard_is_enough(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    sent = fake_gemini(monkeypatch, labelled("en"))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    gemini.KEYS_FILE.write_text('["only"]')
+    assert found_topics(db) == {("Cleanliness", "complaint")} and sent.keys == ["only"]
+
+
+@pytest.mark.parametrize("content", ["", "not json", "{}"])
+def test_an_unreadable_key_file_is_ignored(db, content):
+    gemini.KEYS_FILE.write_text(content)
+    assert gemini.api_keys() == []
+
+
+def test_what_is_left_for_gemini_is_recorded(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    state = lambda: tuple(db.execute("SELECT to_group, to_translate, problem FROM ai_status").fetchone())
+    fake_gemini(monkeypatch, "daily limit")
+    topics.classify_all(db)
+    assert state() == (1, 0, "daily request limit reached")
+    fake_gemini(monkeypatch, labelled(), 400)
+    topics.classify_all(db)
+    assert state() == (0, 1, "HTTP 400")
+    fake_gemini(monkeypatch, [{"id": 0, "title": "Good", "liked": "", "disliked": "Dirty"}])
+    topics.classify_all(db)
+    assert state() == (0, 0, "")
+
+
 def test_changing_the_topics_asks_gemini_again_and_keeps_old_answers_until_then(db, monkeypatch):
     booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca, derubato")))
     fake_gemini(monkeypatch, [{"id": 0, "praise": [], "complaints": ["Cleanliness"]}])
@@ -264,10 +361,16 @@ def test_changing_the_topics_asks_gemini_again_and_keeps_old_answers_until_then(
     assert found_topics(db) == {("Cleanliness", "complaint"), ("Safety and security", "complaint")}
 
 
-def test_dashboard_lists_the_same_topics():
+def test_dashboard_lists_the_same_topics_and_problems():
     source = (store.ROOT / "dashboard/lib/report.ts").read_text(encoding="utf-8")
-    listed = source.split("export const TOPICS = [")[1].split("]")[0]
-    assert json.loads(f"[{listed.strip().rstrip(',')}]") == list(topics.KEYWORDS)
+    def listed(name):
+        return json.loads("[" + source.split(f"export const {name} = [")[1].split("]")[0].strip().rstrip(",") + "]")
+    assert listed("TOPICS") == list(topics.KEYWORDS)
+    assert listed("FACILITY_PROBLEMS") + listed("URGENT_PROBLEMS") == list(topics.PROBLEMS)
+
+
+def test_gemini_is_told_about_every_topic_and_problem():
+    assert all(f"\n- {name}: " in gemini.PROMPT for name in [*topics.KEYWORDS, *topics.PROBLEMS])
 
 
 def translations(db):

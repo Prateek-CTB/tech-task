@@ -1,13 +1,14 @@
 // Small building blocks shared by the screens: cards, the 1-10 score scale, change badges and sparklines.
 
 import {
-  ArrowDownRight, ArrowUpRight, Bath, BedDouble, KeyRound, MapPin, Minus, ShieldAlert, Sparkles, Tag, TriangleAlert,
-  Users, Volume2, Wallet, type LucideIcon,
+  ArrowDownRight, ArrowUpDown, ArrowUpRight, Bath, BedDouble, Bug, CookingPot, Fan, KeyRound, LockOpen, MapPin, Minus,
+  PackageX, Plug, ShieldAlert, ShowerHead, SoapDispenserDroplet, Sparkles, Tag, TriangleAlert, Users, Volume2, Wallet, Wifi,
+  type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Update } from "../lib/db";
-import { dataProblems, day } from "../lib/format";
-import { NEGATIVE_BELOW, PROPERTIES, type Quote as QuoteData } from "../lib/report";
+import { clip, dataProblems, day, quoted } from "../lib/format";
+import { alert, NEGATIVE_BELOW, PROPERTIES, type Quote as QuoteData, type Review } from "../lib/report";
 
 export function PageHead({ title, children, note }: { title: string; note: ReactNode; children?: ReactNode }) {
   return (
@@ -126,6 +127,9 @@ export function Split({ positive, negative }: { positive: number; negative: numb
 const ICONS: Record<string, LucideIcon> = {
   Cleanliness: Sparkles, "Check-in": KeyRound, Staff: Users, Noise: Volume2, Facilities: Bath, Location: MapPin,
   "Room condition": BedDouble, "Value for money": Wallet, "Safety and security": ShieldAlert,
+  Bathrooms: ShowerHead, "Air conditioning and heating": Fan, "Kitchen and meals": CookingPot, "Wi-Fi": Wifi,
+  "Lifts and stairs": ArrowUpDown, "Towels and toiletries": SoapDispenserDroplet, "Lockers and power points": Plug,
+  Pests: Bug, Theft: PackageX, "Personal safety": ShieldAlert, "Locks and privacy": LockOpen,
 };
 
 export function TopicIcon({ topic, size = 16 }: { topic: string; size?: number }) {
@@ -145,9 +149,23 @@ export function Score({ value }: { value: number }) {
 export function Quote({ quote, showProperty = false }: { quote: QuoteData; showProperty?: boolean }) {
   return (
     <figure className="quote">
-      <blockquote>“{quote.text}”</blockquote>
+      <blockquote>{quoted(quote.text)}</blockquote>
       <figcaption>Scored {quote.score}{showProperty && ` · ${PROPERTIES[quote.property]}`} · {day(quote.date)}</figcaption>
     </figure>
+  );
+}
+
+/** One complaint in a compact list. An urgent one shows what is wrong and the words that say so. */
+export function CommentRow({ review: r }: { review: Review }) {
+  const { problems, text } = alert(r);
+  return (
+    <li>
+      <Score value={r.score} />
+      <div>
+        <p>{quoted(clip(text, 220))}</p>
+        <p className="note">{problems.length > 0 && <><b>{problems.join(", ")}</b> · </>}{PROPERTIES[r.property]} · {day(r.date)}{r.translation && " · translated"}</p>
+      </div>
+    </li>
   );
 }
 

@@ -35,12 +35,38 @@ KEYWORDS = {
         threat harass aggressive abusive violen drug junkie police""",
 }
 
+# What exactly is wrong, for topics too broad to act on. The last four need someone's attention quickly.
+# The dashboard lists the same names (FACILITY_PROBLEMS and URGENT_PROBLEMS in dashboard/lib/report.ts).
+PROBLEMS = {
+    "Bathrooms": """bathroom ensuite toilet shower(?![ ](?:gel|curtain)) hot[ ]water sink$ sinks$ drain""",
+    "Air conditioning and heating": """air[- ]?con ac$ a/c heater heating fan$ fans$ ventilat stuffy boiling freezing
+        hot\b(?![ ]water)""",
+    "Kitchen and meals": """kitchen fridge kettle microwave toaster utensil cups$ mugs$ dishes cooking meal dinner
+        breakfast""",
+    "Wi-Fi": """wi-?fi internet""",
+    "Lifts and stairs": """lift$ lifts$ elevator escalator stairs$ upstairs$""",
+    "Towels and toiletries": """towel toiletries soap shampoo shower[ ]gel body[ ]?wash toilet[ ]paper""",
+    "Lockers and power points": """locker socket outlet power[ ]point charger""",
+    "Pests": """cockroach roach bed[- ]?bug bugs$ insect mice$ mouse$ rat$ rats$ pest$ pests$ infest""",
+    "Locks and privacy": """without[ ]knocking walked[ ]in[ ]on privacy (?:broken|faulty|no)[ ](?:\w+[ ])?locks?$
+        locks?[ ](?:was[ ]|were[ ]|is[ ])?broken (?:not|n.?t)[ ]lock$""",
+    "Theft": """stole$ stolen steal theft thief thieves robbed went[ ]missing""",
+    "Personal safety": """unsafe danger threat harass aggressive violent$ violence$ assault drug junkie police break[ ]in$ broke[ ]in$
+        (?:not|n.?t|never)[ ](?:feel[ ]|felt[ ]|very[ ]|a[ ])*safe$""",
+}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS review_topics (
     fingerprint TEXT NOT NULL REFERENCES reviews(fingerprint),
     topic TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('praise', 'complaint')),
     PRIMARY KEY (fingerprint, topic, kind)
+);
+CREATE TABLE IF NOT EXISTS review_problems (
+    fingerprint TEXT NOT NULL REFERENCES reviews(fingerprint),
+    problem TEXT NOT NULL,
+    excerpt TEXT NOT NULL,  -- the part of the comment that mentions it, or empty if unknown
+    PRIMARY KEY (fingerprint, problem)
 );
 """
 
@@ -52,23 +78,46 @@ def _pattern(words: str) -> re.Pattern:
 
 
 PATTERNS = {topic: _pattern(words) for topic, words in KEYWORDS.items()}
+PROBLEM_PATTERNS = {problem: _pattern(words) for problem, words in PROBLEMS.items()}
 
 
 def find_topics(text: str) -> list[str]:
     return [topic for topic, pattern in PATTERNS.items() if pattern.search(text or "")]
 
 
+def find_problems(text: str) -> list[str]:
+    return [problem for problem, pattern in PROBLEM_PATTERNS.items() if pattern.search(text or "")]
+
+
+def excerpt(text: str, problem: str) -> str:
+    """The words around the first mention, because the worst part of a long complaint is often near its end."""
+    match = PROBLEM_PATTERNS[problem].search(text)
+    if not match:
+        return ""
+    start, end = max(0, match.start() - 90), min(len(text), match.end() + 90)
+    part = text[start:end]
+    if start:
+        part = "…" + part.partition(" ")[2]
+    if end < len(text):
+        part = part.rpartition(" ")[0] + "…"
+    return part
+
+
 def classify_all(db) -> int:
     """Ask Gemini about new comments, then rebuild every topic so keyword changes reach old reviews too."""
     db.executescript(SCHEMA)
-    gemini.classify_new(db, list(KEYWORDS))
-    rows = []
-    for r in db.execute("SELECT r.fingerprint, liked, disliked, praise, complaints FROM reviews r "
+    gemini.classify_new(db, list(KEYWORDS), list(PROBLEMS))
+    rows, problems = [], []
+    for r in db.execute("SELECT r.fingerprint, liked, disliked, praise, complaints, problems FROM reviews r "
                         "LEFT JOIN ai_topics USING (fingerprint)").fetchall():
         for kind, box, answer in (("praise", "liked", "praise"), ("complaint", "disliked", "complaints")):
             found = find_topics(r[box]) if r[answer] is None else json.loads(r[answer])
             rows += [(r["fingerprint"], topic, kind) for topic in found]
+        found = json.loads(r["problems"]) if r["problems"] else find_problems(r["disliked"])
+        problems += [(r["fingerprint"], problem, excerpt(r["disliked"], problem)) for problem in found]
     with db:
         db.execute("DELETE FROM review_topics")
         db.executemany("INSERT INTO review_topics VALUES (?,?,?)", rows)
+        db.execute("DELETE FROM review_problems")
+        db.executemany("INSERT INTO review_problems VALUES (?,?,?)", problems)
     return len(rows)

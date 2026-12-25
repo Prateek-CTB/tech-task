@@ -1,14 +1,27 @@
 // How fresh and complete the data is.
 
 import { CircleCheck, TriangleAlert } from "lucide-react";
+import { headers } from "next/headers";
+import { GeminiKeys } from "../../components/gemini-keys";
 import { Card, DataWarning, NoData, PageHead } from "../../components/bits";
-import { loadData } from "../../lib/db";
+import { loadData, type AiStatus } from "../../lib/db";
 import { count, dataProblems, day, moment, rating } from "../../lib/format";
+import { access, hasMainKey, listKeys, MOST_KEYS } from "../../lib/keys";
 import { NEGATIVE_BELOW, PROPERTIES, summarise } from "../../lib/report";
 
 const RESULTS: Record<string, string> = { ok: "Complete", failed: "Didn't finish", running: "Running or interrupted" };
 
-export default function Page() {
+/** How the last run with Gemini went, in one or two sentences. */
+function aiProgress(ai: AiStatus | null) {
+  if (!ai) return "Gemini hasn't been used yet. It runs with each update.";
+  const waiting = [ai.toGroup && count(ai.toGroup, "comment") + " to read", ai.toTranslate && count(ai.toTranslate, "review") + " to translate"].filter(Boolean);
+  if (!waiting.length) return `Everything is grouped and translated. Last run ${moment(ai.finishedAt)}.`;
+  const reason = ai.problem.includes("daily request limit") ? "Every key has reached its daily limit."
+    : ai.problem.includes("not accepted") ? "Google didn't accept a key." : ai.problem ? "Gemini wasn't available." : "";
+  return `Still waiting: ${waiting.join(" and ")}. ${reason} They will be tried again with the next update. Last run ${moment(ai.finishedAt)}.`;
+}
+
+export default async function Page() {
   const data = loadData();
   if (!data?.reviews.length) return <NoData />;
   const problems = dataProblems(data.updates, Date.now());
@@ -53,7 +66,7 @@ export default function Page() {
       <div className="grid halves">
         <Card top title="Recent updates" note="Times are in Sydney." className="scroll">
           <table>
-            <thead><tr><th scope="col">Finished</th><th scope="col">Property</th><th scope="col">Result</th><th scope="col">New reviews</th></tr></thead>
+            <thead><tr><th scope="col">Finished</th><th scope="col">Property</th><th scope="col">Result</th><th scope="col">New</th></tr></thead>
             <tbody>
               {data.runs.map((run) => (
                 <tr key={run.id}>
@@ -66,7 +79,11 @@ export default function Page() {
             </tbody>
           </table>
         </Card>
-        <Card top title="How to read the numbers">
+        <Card top title="AI for topics and translations" note={aiProgress(data.ai)}>
+          <GeminiKeys mainKey={hasMainKey()} keys={listKeys()} access={access(await headers())} most={MOST_KEYS} />
+          <p className="note">Keys are tried in this order. Google&apos;s free limit is per project, so a backup key helps only if it belongs to a different project or a paid plan.</p>
+        </Card>
+        <Card top title="How to read the numbers" className="across">
           <dl className="method">
             <div><dt>Weeks</dt><dd>Run Monday to Sunday, by the date the review was posted. The current week is still filling up.</dd></div>
             <div><dt>Negative</dt><dd>A score below {NEGATIVE_BELOW}. Everything else counts as positive.</dd></div>

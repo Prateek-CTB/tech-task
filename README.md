@@ -1,5 +1,7 @@
 # Booking.com Review Insights Dashboard
 
+[![Tests](https://github.com/Prateek-CTB/tech-task/actions/workflows/tests.yml/badge.svg)](https://github.com/Prateek-CTB/tech-task/actions/workflows/tests.yml)
+
 Collects public Booking.com guest reviews for four Azzurro Hotels properties and shows operations staff how each one is rating, what is changing, and what guests complain about.
 
 | Property | Booking.com page |
@@ -15,15 +17,20 @@ Collects public Booking.com guest reviews for four Azzurro Hotels properties and
 
 | Screen | What it answers |
 |---|---|
-| **Overview** | How is this week going against last week, what should be fixed first, and how do the four properties compare? Includes weekly trends for the average rating and for positive and negative reviews. |
+| **Overview** | How is this week going against last week, which reviews need checking now, what should be fixed first, and how do the four properties compare? Includes weekly trends for the average rating and for positive and negative reviews. |
 | **Properties** | How do the four rate side by side, and what is each one praised and criticised for? |
-| **Topics** | What do guests complain about and praise, is it changing, and which property does it come from? |
+| **Topics** | What do guests complain about and praise, is it changing, and which property does it come from? Splits facilities into specific problems, such as bathrooms, air conditioning and lifts. |
 | **Reviews** | What did guests actually write? Search, sort, and filter by date, property, score and topic. |
-| **Data status** | Is anything missing or out of date? Also explains how each number is worked out. |
+| **Weekly report** | What should this week's meeting cover? A summary of any week, for all properties or one, to print or save as a PDF. |
+| **Data status** | Is anything missing or out of date? Also explains how each number is worked out, and is where Gemini keys are added. |
 
-Every topic and complaint figure opens the reviews behind it, and the chosen property and dates carry over between screens. Averages are always shown with the number of reviews. If a property's data is out of date or its last update failed, a warning appears. It works on phones and in light or dark mode.
+**Needs checking** lists reviews that mention pests, theft, personal safety, or locks and privacy, whatever the score, because one of these matters even when the average looks fine.
+
+Dates can be set to this week, last week, 4 weeks, 12 weeks, 6 months or a custom range. Every topic and complaint figure opens the reviews behind it, and the chosen property and dates carry over between screens. Averages are always shown with the number of reviews. If a property's data is out of date or its last update failed, a warning appears. It works on phones and in light or dark mode.
 
 ![Topics screen](docs/topics.png)
+
+![Weekly report](docs/report.png)
 
 ## Quick start
 
@@ -50,6 +57,8 @@ pip install -r requirements.txt
 ### 2. Add a Gemini key (optional)
 
 Copy `.env.example` to `.env` and fill in `GEMINI_API_KEY`. Gemini then groups comments into topics and translates reviews that aren't in English. Without a key the dashboard still works: topics come from keywords, and reviews stay in their original language. `.env` is ignored by git.
+
+You can also add backup keys on the **Data status** screen. When a key reaches its daily limit or stops working, the collector moves on to the next one. Google's free limit is per project, so a second key from the same project adds nothing. Keys are checked with Google, saved on the server in `data/gemini_keys.json` (also ignored by git), and only their last four characters are ever shown.
 
 ### 3. Get some reviews
 
@@ -78,6 +87,8 @@ npm start
 ```
 
 Then open http://localhost:3000.
+
+`npm start` only accepts connections from the same computer. To share the dashboard on a private network, use `npm start -- -H 0.0.0.0`. Gemini keys can then only be changed with a password, which you set as `SETTINGS_PASSWORD` in `.env`. Set it as well if you put the dashboard behind a proxy.
 
 ## Collector commands
 
@@ -120,13 +131,15 @@ flowchart LR
 |---|---|
 | `collector/booking.py` | Browser control, page parsing and the collection run |
 | `collector/store.py` | Validation, duplicate detection, database, import and export |
-| `collector/topics.py` | Topic keywords, and the choice between Gemini and keywords |
-| `collector/gemini.py` | Gemini topics and translations, saved answers and error handling |
+| `collector/topics.py` | Topic and problem keywords, and the choice between Gemini and keywords |
+| `collector/gemini.py` | Gemini topics, problems and translations, saved answers, keys and error handling |
 | `dashboard/lib/report.ts` | Every calculation shown on the dashboard |
 | `dashboard/lib/db.ts` | Read-only database access |
-| `dashboard/app` | The five screens and the styles |
+| `dashboard/lib/keys.ts` | Gemini keys added on the dashboard, and who may change them |
+| `dashboard/app` | The six screens and the styles |
 | `dashboard/components` | Navigation, charts, filters and the review card |
 | `tests`, `dashboard/lib/report.test.ts` | Automated tests |
+| `.github/workflows/tests.yml` | Runs the tests, and the steps in this README, on Ubuntu for every push |
 
 SQLite was chosen because one machine runs everything and there is no database server to look after. The collector is the only part that writes; the dashboard opens the file read-only.
 
@@ -154,7 +167,7 @@ Booking.com offers no API access here and answers plain web requests with a brow
 
 - **Weeks** run Monday to Sunday, using the review date. "Today" is taken in Sydney time.
 - **Negative** means a score below 7. Everything else is positive.
-- **Small samples.** Changes are only coloured as good or bad when both periods have at least 10 reviews. The 4-week average is shown alongside.
+- **Small samples.** Changes are only coloured as good or bad when both periods have at least 10 reviews. The 4-week average is shown alongside. With fewer than 5 comments, shares are written as "1 of 2" rather than as a percentage.
 - **Topics.** Booking.com asks separately what guests liked and disliked, so the box a comment is in decides whether it is praise or a complaint. A review can have several topics.
 - **Complaint percentages** are out of negative reviews with a written complaint. Nearly half of the sample reviews (232 of 487) are a score with no comment, and counting those would understate every problem.
 
@@ -168,6 +181,10 @@ With a key set, new comments are sent to Gemini Helium (`gemini-helium`) in batc
 | Keywords | about 32 |
 
 This was one person's judgement, made while seeing both answers and before the safety topic was added, so treat it as a guide rather than a precise score. Keywords mostly lose out on other languages and on words with more than one meaning.
+
+### Specific problems
+
+Each comment about what a guest disliked is also checked for 11 specific problems: seven to do with facilities, and the four behind the "Needs checking" list. Keywords find them until Gemini has read the comment, and then its answer is used. The list quotes the part of the review that mentions the problem, not just its opening words.
 
 ### Translations
 
@@ -183,21 +200,22 @@ Only the liked and disliked text is sent to Google, plus the title of reviews be
 
 - **Topics can be wrong.** Gemini misreads the odd comment, and the keyword version of the safety topic is rough. Without Gemini, comments that aren't in English usually get no topic. The dashboard shows how many didn't fit one, and every topic links to its reviews.
 - **Translation is new.** It passes its automated tests, but has not yet completed a run against Gemini because the free daily limit was used up.
+- **"Needs checking" can miss or misread a review.** So far it relies on keywords, because Gemini has not reread the comments since this was added. When it was read through by hand, 2 of the 18 reviews it had flagged were wrong, and one of those has since been fixed. Treat it as a prompt to read the review.
 - **Weekly numbers are small**, often fewer than 10 per property, so weekly changes are noisy.
 - **A significant Booking.com redesign will stop collection** until the parser is updated. The dashboard keeps working and warns that data is out of date.
 - **Edited or deleted reviews.** An edited review would be stored as a new one, and reviews removed from Booking.com stay in the database.
 - **Identical reviews.** Two reviews that match in every detail are both kept if they appear on the same page, but count as one if they fall on different pages.
-- **Hosting.** Booking.com may treat a cloud server more strictly than a home or office connection, so test collection there early. Linux has not been tested yet.
-- **No login.** Anyone who can reach the dashboard's address can open it, so keep it on a private network or put a password in front.
+- **Hosting.** Booking.com may treat a cloud server more strictly than a home or office connection, so test collection there early. The automated tests run on Ubuntu, but live collection has only been done from Windows.
+- **No login.** Anyone who can reach the dashboard's address can read it, so keep it on a private network or put a password in front.
 
 ## Tests
 
 ```bash
-python -m pytest          # collector: parsing, duplicates, updates, failures, topics, Gemini, translations
-cd dashboard && npm test  # weeks, comparisons, issues, topic shares, search and filters
+python -m pytest          # collector: parsing, duplicates, updates, failures, topics, problems, Gemini, keys, translations
+cd dashboard && npm test  # weeks, comparisons, issues, topic shares, weekly report, search and filters
 ```
 
-The tests need no network access or Gemini key.
+The tests need no network access or Gemini key. GitHub Actions runs them on Ubuntu for every push. It also installs the background browser, builds the dashboard from the sample data and opens every screen. It does not collect from Booking.com.
 
 ## Credits
 

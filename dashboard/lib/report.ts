@@ -12,6 +12,16 @@ export const TOPICS = [
   "Safety and security",
 ];
 
+/** What exactly is wrong, for topics too broad to act on. The collector finds the same problems (collector/topics.py). */
+export const FACILITY_PROBLEMS = [
+  "Bathrooms", "Air conditioning and heating", "Kitchen and meals", "Wi-Fi", "Lifts and stairs", "Towels and toiletries",
+  "Lockers and power points",
+];
+/** Problems someone should look into straight away, whatever the score. Most serious last. */
+export const URGENT_PROBLEMS = ["Pests", "Locks and privacy", "Theft", "Personal safety"];
+/** Stands for any urgent problem in the review filter. */
+export const URGENT = "Urgent";
+
 export const NEGATIVE_BELOW = 7;
 /** Below this many reviews an average can swing on one or two guests, so it is shown without judgement. */
 export const FEW_REVIEWS = 10;
@@ -24,7 +34,9 @@ export const PAGE_SIZE = 10;
 export type Review = {
   id: string; property: string; date: string; score: number; title: string; liked: string; disliked: string;
   room: string; nights: number | null; stayMonth: string; traveller: string; country: string;
-  praise: string[]; complaints: string[];
+  praise: string[]; complaints: string[]; problems: string[];
+  /** The words that mention each problem, or empty if they aren't known. */
+  excerpts?: Record<string, string>;
   /** English version of a review in another language. Boxes that needed no translation are empty. */
   translation?: { language: string; title: string; liked: string; disliked: string };
 };
@@ -32,7 +44,7 @@ export type Review = {
 export type Summary = { count: number; average: number | null; negative: number };
 
 export type Filters = {
-  range: "4" | "12" | "26" | "custom"; from: string; to: string; property: string;
+  range: "this" | "last" | "4" | "12" | "26" | "custom"; from: string; to: string; property: string;
   mood: "all" | "positive" | "negative"; topic: string; q: string; sort: "newest" | "lowest" | "highest"; page: number;
 };
 
@@ -56,9 +68,10 @@ const isDate = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v)
 
 export function parseFilters(params: Record<string, string | string[] | undefined>, today: string): Filters {
   const get = (key: string) => (Array.isArray(params[key]) ? params[key][0] : params[key]);
-  const range = (["4", "12", "26", "custom"] as const).find((r) => r === get("range")) ?? "12";
-  let to = today;
-  let from = addDays(mondayOf(today), -7 * ((range === "custom" ? 12 : Number(range)) - 1));
+  const range = (["this", "last", "4", "12", "26", "custom"] as const).find((r) => r === get("range")) ?? "12";
+  const monday = mondayOf(today);
+  let to = range === "last" ? addDays(monday, -1) : today;
+  let from = addDays(monday, { this: 0, last: -7, 4: -21, 12: -77, 26: -175, custom: -77 }[range]);
   if (range === "custom") {
     const [a, b] = [get("from"), get("to")];
     if (isDate(a)) from = a;
@@ -71,7 +84,7 @@ export function parseFilters(params: Record<string, string | string[] | undefine
     range, from, to,
     property: property in PROPERTIES ? property : "",
     mood: (["positive", "negative"] as const).find((m) => m === get("mood")) ?? "all",
-    topic: TOPICS.includes(topic) ? topic : "",
+    topic: [...TOPICS, ...FACILITY_PROBLEMS, ...URGENT_PROBLEMS, URGENT].includes(topic) ? topic : "",
     q: (get("q") ?? "").trim().slice(0, 100),
     sort: (["lowest", "highest"] as const).find((s) => s === get("sort")) ?? "newest",
     page: Math.max(1, Math.floor(Number(get("page"))) || 1),
@@ -94,13 +107,34 @@ const between = (reviews: Review[], from: string, to: string) => reviews.filter(
 /** Guests often write "Nothing" when asked what they disliked. */
 const says = (text: string) => !!text && !/^(nothing( really| much| at all)?|none|nil|no|not much|n\/?a|-)[\s.!]*$/i.test(text);
 
+/** The problems that explain a topic. Others in the same review belong to a different topic. */
+const EXPLAINS: Partial<Record<string, string[]>> = {
+  Facilities: FACILITY_PROBLEMS, Cleanliness: ["Bathrooms", "Kitchen and meals", "Towels and toiletries", "Pests"],
+  "Safety and security": ["Theft", "Personal safety", "Locks and privacy"],
+};
+
+const complains = (r: Review) => r.score < NEGATIVE_BELOW && says(r.translation?.disliked || r.disliked);
+const isUrgent = (r: Review) => r.problems.some((p) => URGENT_PROBLEMS.includes(p));
+/** The urgent problems in a review, most serious first, and the words that raised the first of them. */
+export function alert(r: Review) {
+  const problems = [...URGENT_PROBLEMS].reverse().filter((p) => r.problems.includes(p));
+  const full = r.translation?.disliked || r.disliked;
+  return { problems, text: (!r.translation && r.excerpts?.[problems[0]]) || full };
+}
+const newest = (a: Review, b: Review) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id);
+
+/** How many of these reviews mention each problem, most common first. */
+const countProblems = (reviews: Review[], problems: string[]) => problems
+  .map((problem) => ({ problem, count: reviews.filter((r) => r.problems.includes(problem)).length }))
+  .sort((a, b) => b.count - a.count);
+
 /**
  * Topic shares. Complaints are counted among negative reviews that say what went wrong, because
  * about half of all reviews are a score with no comment and can't mention any topic.
  */
 export function topicShares(reviews: Review[], kind: "complaints" | "praise") {
   const base = kind === "complaints"
-    ? reviews.filter((r) => r.score < NEGATIVE_BELOW && says(r.translation?.disliked || r.disliked))
+    ? reviews.filter(complains)
     : reviews.filter((r) => says(r.translation?.liked || r.liked));
   const topics = TOPICS.map((topic) => {
     const count = base.filter((r) => r[kind].includes(topic)).length;
@@ -169,6 +203,8 @@ export function buildReport(all: Review[], filters: Filters, today: string) {
     const countIn = (list: { topic: string; count: number }[], topic: string) => list.find((t) => t.topic === topic)!.count;
     return topics.filter((t) => t.count >= ENOUGH_FOR_ISSUE).slice(0, property ? 4 : 1).map(({ topic, count }) => ({
       slug: p.slug, name: p.name, topic, count, total,
+      details: countProblems(list.filter((r) => complains(r) && r.complaints.includes(topic)), EXPLAINS[topic] ?? [])
+        .filter((d) => d.count > 1).slice(0, 3),
       recent: countIn(recent, topic), before: countIn(before, topic),
       quote: quoteFor(list.filter((r) => r.score < NEGATIVE_BELOW), topic),
     }));
@@ -176,6 +212,9 @@ export function buildReport(all: Review[], filters: Filters, today: string) {
 
   const period = between(all, filters.from, filters.to);
   const scoped = of(period, property);
+  // One week makes no trend, so weekly charts show the 12 weeks up to it.
+  const chartFrom = filters.range === "this" || filters.range === "last" ? addDays(filters.from, -77) : filters.from;
+  const charted = between(all, chartFrom, filters.to);
   const complaints = topicShares(scoped, "complaints");
   const praise = topicShares(scoped, "praise");
 
@@ -192,25 +231,25 @@ export function buildReport(all: Review[], filters: Filters, today: string) {
     complaints: complaints.topics.find((t) => t.topic === topic)!,
     praise: praise.topics.find((t) => t.topic === topic)!,
     previousShare: comparable ? previous.topics.find((t) => t.topic === topic)!.share : null,
-    weeks: weekly(scoped.filter((r) => r.score < NEGATIVE_BELOW && r.complaints.includes(topic)), filters.from, filters.to),
+    weeks: weekly(of(charted, property).filter((r) => r.score < NEGATIVE_BELOW && r.complaints.includes(topic)), chartFrom, filters.to),
     quote: quoteFor(scoped.filter((r) => r.score < NEGATIVE_BELOW), topic),
   }));
 
   const breakdown = properties.map(({ slug, name }) => {
     const list = of(period, slug);
     return { slug, name, ...summarise(list), complaints: topicShares(list, "complaints"), praise: topicShares(list, "praise"),
-      weeks: weekly(list, filters.from, filters.to) };
+      weeks: weekly(of(charted, slug), chartFrom, filters.to) };
   });
 
   const q = filters.q.toLowerCase();
   const feed = scoped
     .filter((r) => filters.mood === "all" || (r.score < NEGATIVE_BELOW) === (filters.mood === "negative"))
-    .filter((r) => !filters.topic
+    .filter((r) => !filters.topic || r.problems.includes(filters.topic) || (filters.topic === URGENT && isUrgent(r))
       || (filters.mood !== "positive" && r.complaints.includes(filters.topic))
       || (filters.mood !== "negative" && r.praise.includes(filters.topic)))
     .filter((r) => !q || mentions(r, q))
     .sort((a, b) => (filters.sort === "newest" ? 0 : (a.score - b.score) * (filters.sort === "lowest" ? 1 : -1))
-      || b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+      || newest(a, b));
   const pages = Math.max(1, Math.ceil(feed.length / PAGE_SIZE));
   const page = Math.min(filters.page, pages);
 
@@ -221,13 +260,16 @@ export function buildReport(all: Review[], filters: Filters, today: string) {
     fourWeeks: summarise(of(fourWeeks, property)),
     previousFour: summarise(of(previousFour, property)),
     recentWeeks: weekly(of(all, property), addDays(monday, -77), today),
-    latest: of(all, property).filter((r) => r.score < NEGATIVE_BELOW && says(r.disliked))
-      .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)).slice(0, 3),
+    latest: of(all, property).filter(complains).sort(newest).slice(0, 3),
+    urgent: of(fourWeeks, property).filter(isUrgent).sort(newest),
+    facilities: countProblems(scoped.filter(complains), FACILITY_PROBLEMS)
+      .map((p) => ({ ...p, share: complaints.total ? p.count / complaints.total : 0 })),
+    written: scoped.filter(complains).sort(newest),
     period: summarise(scoped),
     spread: Array.from({ length: 10 }, (_, i) => 10 - i).map((score) =>
       ({ score, count: scoped.filter((r) => Math.floor(r.score) === score).length })),
-    weeks: weekly(scoped, filters.from, filters.to),
-    allWeeks: property ? weekly(period, filters.from, filters.to) : null,
+    weeks: weekly(of(charted, property), chartFrom, filters.to),
+    allWeeks: property ? weekly(charted, chartFrom, filters.to) : null,
     complaints, praise, topics, breakdown,
     feed: {
       total: feed.length, page, pages, summary: summarise(feed),
@@ -235,4 +277,15 @@ export function buildReport(all: Review[], filters: Filters, today: string) {
       reviews: feed.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     },
   };
+}
+
+/** The weekly report: the same numbers as the dashboard showed on the last day of that week. */
+export function buildWeek(all: Review[], { week, property }: { week?: string; property: string }, today: string) {
+  const current = mondayOf(today);
+  const from = isDate(week) && mondayOf(week) <= current ? mondayOf(week) : addDays(current, -7);
+  const finished = from < current;
+  const to = finished ? addDays(from, 6) : today;
+  const filters = parseFilters({ range: "this", property }, to);
+  const r = buildReport(all.filter((x) => x.date <= to), filters, to);
+  return { ...r, from, to, finished, urgent: r.urgent.filter((x) => x.date >= from) };
 }

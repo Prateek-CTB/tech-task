@@ -1,10 +1,10 @@
 "use client";
 // Filters are kept in the address, so a view can be bookmarked or shared.
 
-import { Building2, Search, X } from "lucide-react";
+import { Building2, CalendarDays, Printer, Search, X } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { PROPERTIES, TOPICS, type Filters } from "../lib/report";
+import { FACILITY_PROBLEMS, PROPERTIES, TOPICS, URGENT, URGENT_PROBLEMS, type Filters } from "../lib/report";
 
 type Changes = Record<string, string>;
 
@@ -37,7 +37,7 @@ function Segments<T extends string>({ label, value, options, onChange }: {
   );
 }
 
-const RANGES = [["4", "4 weeks"], ["12", "12 weeks"], ["26", "6 months"], ["custom", "Custom"]] as const;
+const RANGES = [["this", "This week"], ["last", "Last week"], ["4", "4 weeks"], ["12", "12 weeks"], ["26", "6 months"], ["custom", "Custom"]] as const;
 
 export function RangeControl({ filters, today }: { filters: Filters; today: string }) {
   const [update, pending] = useFilterUpdate();
@@ -70,6 +70,23 @@ export function PropertySelect({ filters }: { filters: Filters }) {
       </select>
     </label>
   );
+}
+
+export function WeekSelect({ value, weeks }: { value: string; weeks: { value: string; label: string }[] }) {
+  const [update, pending] = useFilterUpdate();
+  return (
+    <label className="field icon" aria-busy={pending}>
+      <span className="sr-only">Week</span><CalendarDays size={16} aria-hidden />
+      <select value={value} onChange={(e) => update({ week: e.target.value })}>
+        {!weeks.some((w) => w.value === value) && <option value={value}>Earlier week</option>}
+        {weeks.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+      </select>
+    </label>
+  );
+}
+
+export function PrintButton() {
+  return <button type="button" className="button print" onClick={() => window.print()}><Printer size={16} aria-hidden />Print or save as PDF</button>;
 }
 
 const MOODS = [["all", "All"], ["negative", "Negative"], ["positive", "Positive"]] as const;
@@ -110,7 +127,12 @@ export function ReviewFilters({ filters }: { filters: Filters }) {
       <label className="field"><span className="sr-only">Topic</span>
         <select value={filters.topic} onChange={(e) => update({ topic: e.target.value })}>
           <option value="">Any topic</option>
-          {TOPICS.map((t) => <option key={t}>{t}</option>)}
+          <optgroup label="Topics">{TOPICS.map((t) => <option key={t}>{t}</option>)}</optgroup>
+          <optgroup label="Needs checking">
+            <option value={URGENT}>Any urgent problem</option>
+            {URGENT_PROBLEMS.map((p) => <option key={p}>{p}</option>)}
+          </optgroup>
+          <optgroup label="Facilities in detail">{FACILITY_PROBLEMS.map((p) => <option key={p}>{p}</option>)}</optgroup>
         </select>
       </label>
       <label className="field"><span className="sr-only">Sort by</span>

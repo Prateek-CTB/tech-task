@@ -1,0 +1,65 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  collector:
+    name: Collector (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: The background browser installs and opens a page
+        run: |
+          python -m collector setup
+          python -c "from collector.booking import open_page
+          with open_page() as page:
+              page.goto('https://example.com')
+              assert 'Example' in page.title()"
+
+  dashboard:
+    name: Dashboard, following the README
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: pip install -r requirements.txt
+      - run: python -m collector import data/sample_reviews.csv
+      - run: npm ci
+        working-directory: dashboard
+      - run: npm test
+        working-directory: dashboard
+      - run: npm run build
+        working-directory: dashboard
+      - name: Every screen opens
+        working-directory: dashboard
+        run: |
+          npm start &
+          timeout 30 sh -c 'until curl -sf -o /dev/null http://localhost:3000; do sleep 1; done'
+          for screen in "" properties topics "reviews?topic=Urgent" report data; do
+            curl -sf -o /dev/null "http://localhost:3000/$screen"
+            echo "/$screen opens"
+          done
