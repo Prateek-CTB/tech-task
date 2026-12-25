@@ -20,8 +20,8 @@ export type AiStatus = { finishedAt: string; toGroup: number; toTranslate: numbe
 
 export type Data = {
   reviews: Review[]; updates: Update[]; runs: Run[]; ai: AiStatus | null;
-  /** In the online demo, the date of its newest review. It never collects, so it shouldn't warn about missing updates. */
-  demoUntil: string | null;
+  /** True online, where reviews were synced beforehand. It never updates itself, so it shouldn't warn about that. */
+  fixed: boolean;
 };
 
 /** Reads everything the dashboard needs, once per page view, or returns null if nothing has been collected yet. */
@@ -64,10 +64,11 @@ export const loadData = cache((): Data | null => {
         (SELECT status FROM runs x WHERE x.property = runs.property AND x.source = 'booking.com'
            AND x.finished_at IS NOT NULL ORDER BY id DESC LIMIT 1) AS last_status,
         (SELECT official_score FROM runs x WHERE x.property = runs.property
-           AND x.official_score IS NOT NULL ORDER BY id DESC LIMIT 1) AS official_score,
+           AND x.official_score IS NOT NULL ORDER BY finished_at DESC LIMIT 1) AS official_score,
         (SELECT official_count FROM runs x WHERE x.property = runs.property
-           AND x.official_count IS NOT NULL ORDER BY id DESC LIMIT 1) AS official_count
-      FROM runs WHERE source = 'booking.com' GROUP BY property`).all().map((r): Update => ({
+           AND x.official_count IS NOT NULL ORDER BY finished_at DESC LIMIT 1) AS official_count
+      -- An imported file has Booking.com's score when it says when Booking.com was last checked.
+      FROM runs WHERE source = 'booking.com' OR official_score IS NOT NULL GROUP BY property`).all().map((r): Update => ({
       property: String(r.property),
       lastSuccess: r.last_success === null ? null : String(r.last_success),
       lastFailed: r.last_status === "failed",
@@ -82,8 +83,7 @@ export const loadData = cache((): Data | null => {
     const s = hasStatus ? db.prepare("SELECT * FROM ai_status").get() : undefined;
     const ai = s ? { finishedAt: String(s.finished_at), toGroup: Number(s.to_group), toTranslate: Number(s.to_translate),
       problem: String(s.problem) } : null;
-    const demoUntil = process.env.DEMO === "1" ? reviews.map((r) => r.date).sort().at(-1) ?? null : null;
-    return { reviews, updates, runs, ai, demoUntil };
+    return { reviews, updates, runs, ai, fixed: process.env.FIXED_DATA === "1" };
   } finally {
     db.close();
   }

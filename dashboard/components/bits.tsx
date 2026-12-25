@@ -3,11 +3,11 @@
 import {
   ArrowDownRight, ArrowUpDown, ArrowUpRight, Bath, BedDouble, Bug, CookingPot, Fan, KeyRound, LockOpen, MapPin, Minus,
   PackageX, Plug, ShieldAlert, ShowerHead, SoapDispenserDroplet, Sparkles, Tag, TriangleAlert, Users, Volume2, Wallet, Wifi,
-  type LucideIcon, Info,
+  type LucideIcon, RefreshCw,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Data } from "../lib/db";
-import { clip, dataProblems, day, quoted } from "../lib/format";
+import { clip, dataProblems, day, moment, quoted } from "../lib/format";
 import { alert, NEGATIVE_BELOW, PROPERTIES, type Quote as QuoteData, type Review } from "../lib/report";
 
 export function PageHead({ title, children, note }: { title: string; note: ReactNode; children?: ReactNode }) {
@@ -179,10 +179,11 @@ export function NoData() {
 }
 
 /** Warns when reviews may be missing, with one line instead of four when nothing has been collected live yet. */
-/** Says when figures may be incomplete, or that this is the demo. */
-export function DataNote({ data: { updates, demoUntil } }: { data: Data }) {
-  if (demoUntil) {
-    return <p className="demo"><Info size={16} aria-hidden />Demo with sample reviews up to {day(demoUntil, true)}. New reviews aren&apos;t collected here.</p>;
+/** Says when figures may be incomplete, or online, when they were last synced. */
+export function DataNote({ data: { updates, fixed } }: { data: Data }) {
+  if (fixed) {
+    const last = updates.map((u) => u.lastSuccess).filter((s) => s !== null).sort().at(-1);
+    return <p className="synced"><RefreshCw size={15} aria-hidden />{last ? `Last synced with Booking.com ${moment(last)}, Sydney time` : "Reviews from Booking.com"}</p>;
   }
   const problems = dataProblems(updates, Date.now());
   if (!problems.length) return null;

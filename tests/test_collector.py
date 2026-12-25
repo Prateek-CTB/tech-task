@@ -160,6 +160,31 @@ def test_export_then_import_round_trip(db, tmp_path):
     other.close()
 
 
+def test_an_export_says_when_booking_com_was_last_checked(db, tmp_path):
+    booking.collect(db, PROP, CUTOFF, site(card(9), count=1))
+    with pytest.raises(booking.CollectionError):  # a failed check doesn't count
+        booking.collect(db, PROP, CUTOFF, site(booking.CollectionError("blocked")))
+    checked = db.execute("SELECT finished_at FROM runs WHERE status='ok'").fetchone()[0]
+    store.export_file(db, tmp_path / "out.csv")
+    other = store.connect(":memory:")
+    store.import_file(other, tmp_path / "out.csv")
+    run = last_run(other)
+    assert (run["source"], run["finished_at"], run["official_score"], run["official_count"]) == ("import", checked, 6.2, 1)
+    assert not store.has_full_history(other, PROP, CUTOFF)  # a file never stops the collector from reading everything
+    other.close()
+
+
+@pytest.mark.parametrize("content", ["", "[]", '{"olympic-paddington": 1}', '{"olympic-paddington": {"checked": "soon", "score": "x"}}'])
+def test_a_damaged_checks_file_is_ignored(db, tmp_path, content):
+    booking.collect(db, PROP, CUTOFF, site(card(9), count=1))
+    store.export_file(db, tmp_path / "out.csv")
+    (tmp_path / "out.checks.json").write_text(content, encoding="utf-8")
+    other = store.connect(":memory:")
+    assert store.import_file(other, tmp_path / "out.csv")["added"] == 1
+    assert last_run(other)["official_score"] is None and last_run(other)["status"] == "ok"
+    other.close()
+
+
 def test_import_accepts_display_names_and_reports_bad_rows(db, tmp_path):
     rows = [{"property": "Potts Point", "review_date": "2026-03-05", "score": 4},
             {"property": "Potts Point", "review_date": "2026-03-05", "score": 40}]

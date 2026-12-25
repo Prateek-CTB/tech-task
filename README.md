@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/Prateek-CTB/tech-task/actions/workflows/tests.yml/badge.svg)](https://github.com/Prateek-CTB/tech-task/actions/workflows/tests.yml)
 
-**[Open the live demo](https://hotel-review-insights.onrender.com)** (sample reviews; it may take up to a minute to wake up)
+**[Open the live dashboard](https://hotel-review-insights.onrender.com)** (it may take up to a minute to wake up)
 
 Collects public Booking.com guest reviews for four Azzurro Hotels properties and shows operations staff how each one is rating, what is changing, and what guests complain about.
 
@@ -77,7 +77,7 @@ python -m collector setup      # once: downloads the background browser (about 7
 python -m collector collect    # first run reads the last 26 weeks, about 4 minutes
 ```
 
-With only the sample data loaded, the dashboard correctly warns that no live update has completed yet. "This week" is always the current calendar week, so choose a longer date range if the sample is older than that.
+With only the sample data loaded, the dashboard soon warns, correctly, that newer reviews may be missing. "This week" is always the current calendar week, so choose a longer date range if the sample is older than that.
 
 ### 4. Open the dashboard
 
@@ -92,14 +92,14 @@ Then open http://localhost:3000.
 
 `npm start` only accepts connections from the same computer. To share the dashboard on a private network, use `npm start -- -H 0.0.0.0`. Gemini keys can then only be changed with a password, which you set as `SETTINGS_PASSWORD` in `.env`. Set it as well if you put the dashboard behind a proxy.
 
-### Put a demo online (optional)
+### Put it online (optional)
 
-`render.yaml` and `Dockerfile` set up a free demo on [Render](https://render.com) that anyone with the link can open:
+`render.yaml` and `Dockerfile` put the dashboard on [Render](https://render.com) for free, where anyone with the link can open it:
 
 1. In Render, choose **New > Blueprint** and connect this repository.
 2. Once it is running, share the link shown at the top of the service's page.
 
-The demo shows the sample reviews with Gemini's saved topics and translations. It doesn't collect new reviews, because the free plan doesn't keep saved files, and Gemini keys can't be changed on it. It sleeps after 15 minutes without visitors, and then takes up to a minute to open.
+The website shows the reviews in `data/sample_reviews.csv` and when they were last synced with Booking.com. It doesn't collect new ones itself, because the free plan doesn't keep saved files. To update it, run `collect` on your computer, then `python -m collector export data/sample_reviews.csv`, and push the changed files. Gemini keys can't be changed on it. It sleeps after 15 minutes without visitors, and then takes up to a minute to open.
 
 ## Collector commands
 
@@ -112,7 +112,7 @@ Run these from the project folder with the Python environment active.
 | `python -m collector collect --property chateau-de-venus` | Only one property |
 | `python -m collector status` | Review counts, date ranges and the result of the last run |
 | `python -m collector import file.csv` | Load reviews from CSV or JSON, using the columns in the sample file |
-| `python -m collector export file.csv` | Write all reviews to CSV, and Gemini's answers to `file.gemini.json` next to it. `import` loads both |
+| `python -m collector export file.csv` | Write all reviews to CSV. Gemini's answers, and when each property was last checked, go into `file.gemini.json` and `file.checks.json` next to it, and `import` loads all three |
 | `python -m collector classify` | Group and translate reviews without collecting, for example after adding a Gemini key |
 
 `collect` exits with an error code if any property fails, so a scheduler can detect it. Activity is logged to `data/collector.log`.
@@ -147,7 +147,7 @@ flowchart LR
 | `dashboard/lib/report.ts` | Every calculation shown on the dashboard |
 | `dashboard/lib/db.ts` | Read-only database access |
 | `dashboard/lib/keys.ts` | Gemini keys added on the dashboard, and who may change them |
-| `Dockerfile`, `render.yaml` | The online demo |
+| `Dockerfile`, `render.yaml` | The website on Render |
 | `dashboard/app` | The six screens and the styles |
 | `dashboard/components` | Navigation, charts, filters and the review card |
 | `tests`, `dashboard/lib/report.test.ts` | Automated tests |
@@ -227,7 +227,7 @@ python -m pytest          # collector: parsing, duplicates, updates, failures, t
 cd dashboard && npm test  # weeks, comparisons, issues, topic shares, weekly report, search and filters
 ```
 
-The tests need no network access or Gemini key. GitHub Actions runs them on Ubuntu for every push. It also installs the background browser, builds the dashboard from the sample data and opens every screen, then does the same for the online demo. It does not collect from Booking.com.
+The tests need no network access or Gemini key. GitHub Actions runs them on Ubuntu for every push. It also installs the background browser, builds the dashboard from the sample data and opens every screen, then does the same for the website. It does not collect from Booking.com.
 
 ## Credits
 

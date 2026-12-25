@@ -183,6 +183,21 @@ def add_rejected(db, run_id: int, count: int) -> None:
 
 # ---------- files ----------
 
+def checks_file(path) -> Path:
+    """Kept next to the exported reviews: when each property was last checked, and Booking.com's own score then."""
+    return Path(path).with_suffix(".checks.json")
+
+
+def read_checks(path) -> dict:
+    """The usable entries of a checks file, by property."""
+    try:
+        data = json.loads(checks_file(path).read_text(encoding="utf-8"))
+        return {prop: (datetime.fromisoformat(c["checked"]).isoformat(), float(c["score"]), int(c["count"]))
+                for prop, c in data.items()}
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return {}
+
+
 def import_file(db, path) -> dict:
     """Load reviews from CSV or JSON through the same checks as the collector."""
     path = Path(path)
@@ -198,10 +213,15 @@ def import_file(db, path) -> dict:
         except ValueError as e:
             errors.append(f"row {number}: {e}")
     added = 0
+    checks = read_checks(path)
     for prop, batch in by_property.items():
         run_id = start_run(db, prop, "import")
         added += save_page(db, run_id, batch, "import")[0]
         finish_run(db, run_id, "ok")
+        if prop in checks:
+            with db:
+                db.execute("UPDATE runs SET finished_at=?, official_score=?, official_count=? WHERE id=?",
+                           (*checks[prop], run_id))
     return {"rows": len(rows), "added": added, "errors": errors}
 
 
@@ -215,4 +235,9 @@ def export_file(db, path) -> int:
         for row in rows:
             writer.writerow(tuple(row))
             count += 1
+    checks = {r["property"]: {"checked": r["finished_at"], "score": r["official_score"], "count": r["official_count"]}
+              for r in db.execute("SELECT * FROM runs WHERE status='ok' AND official_score IS NOT NULL "
+                                  "AND official_count IS NOT NULL ORDER BY finished_at")}
+    if checks:
+        checks_file(path).write_text(json.dumps(checks, indent=2) + "\n", encoding="utf-8", newline="\n")
     return count

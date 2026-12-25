@@ -1,4 +1,4 @@
-# Puts a demo online on Render's free plan. See "Put a demo online" in the README.
+# Puts the dashboard online on Render's free plan. See "Put it online" in the README.
 services:
   - type: web
     name: hotel-review-insights

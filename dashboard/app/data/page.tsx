@@ -49,10 +49,10 @@ export default async function Page() {
             {rows.map((p) => (
               <tr key={p.slug}>
                 <th scope="row">{p.name}</th>
-                <td>{data.demoUntil ? "Sample data" : p.problem
+                <td>{p.problem && !data.fixed
                   ? <span className="state warn"><TriangleAlert size={16} aria-hidden />Needs an update</span>
-                  : <span className="state good"><CircleCheck size={16} aria-hidden />Up to date</span>}</td>
-                <td>{p.update?.lastSuccess ? moment(p.update.lastSuccess) : data.demoUntil ? "–" : "Not yet"}</td>
+                  : <span className="state good"><CircleCheck size={16} aria-hidden />{data.fixed ? "Synced" : "Up to date"}</span>}</td>
+                <td>{p.update?.lastSuccess ? moment(p.update.lastSuccess) : "Not yet"}</td>
                 <td>{p.held.length}</td>
                 <td>{p.first && p.last ? `${day(p.first)} – ${day(p.last, true)}` : "–"}</td>
                 <td>{rating(summarise(p.held).average)}</td>

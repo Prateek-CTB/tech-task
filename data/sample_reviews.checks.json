@@ -1,0 +1,22 @@
+{
+  "venus-surry-hills": {
+    "checked": "2026-12-25T23:31:18+00:00",
+    "score": 6.5,
+    "count": 2403
+  },
+  "venus-potts-point-sydney": {
+    "checked": "2026-12-25T23:30:51+00:00",
+    "score": 6.2,
+    "count": 2328
+  },
+  "olympic-paddington": {
+    "checked": "2026-12-25T23:30:52+00:00",
+    "score": 6.2,
+    "count": 155
+  },
+  "chateau-de-venus": {
+    "checked": "2026-12-25T23:31:22+00:00",
+    "score": 6.5,
+    "count": 4258
+  }
+}

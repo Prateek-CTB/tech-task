@@ -25,7 +25,7 @@ d.theme=s.theme||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"lig
 function sidebarFacts() {
   try {
     const data = loadData();
-    if (!data) return { scores: [], updated: null, stale: true, demo: false };
+    if (!data) return { scores: [], updated: null, stale: true, fixed: false };
     const today = sydneyToday();
     const r = buildReport(data.reviews, parseFilters({}, today), today);
     const updated = data.updates.map((u) => u.lastSuccess).filter((s) => s !== null).sort().at(-1);
@@ -33,12 +33,12 @@ function sidebarFacts() {
       scores: [{ slug: "", name: "All properties", score: rating(r.fourWeeks.average) },
         ...r.properties.map((p) => ({ slug: p.slug, name: p.name, score: rating(p.fourWeeks.average) }))],
       updated: updated ? moment(updated) : null,
-      stale: !data.demoUntil && dataProblems(data.updates, Date.now()).length > 0,
-      demo: data.demoUntil !== null,
+      stale: !data.fixed && dataProblems(data.updates, Date.now()).length > 0,
+      fixed: data.fixed,
     };
   } catch {
     // The page itself reports the problem and offers to try again (error.tsx).
-    return { scores: [], updated: null, stale: true, demo: false };
+    return { scores: [], updated: null, stale: true, fixed: false };
   }
 }
 

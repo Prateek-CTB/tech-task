@@ -1,8 +1,7 @@
 *
 !requirements.txt
 !collector
-!data/sample_reviews.csv
-!data/sample_reviews.gemini.json
+!data/sample_reviews.*
 !dashboard
 **/__pycache__
 **/node_modules

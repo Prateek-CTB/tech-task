@@ -104,8 +104,8 @@ main { max-width: 1240px; margin: 0 auto; padding: 28px 28px 56px; display: grid
 .notice { display: flex; gap: 12px; padding: 14px 18px; border-radius: var(--radius); background: var(--warn-soft); }
 .notice svg { flex: none; margin-top: 1px; color: var(--warn); }
 .notice strong { font-weight: 600; }
-.demo { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--ink-2); }
-.demo svg { flex: none; margin-top: 2px; }
+.synced { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.synced svg { flex: none; margin-top: 2px; }
 
 .figure { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; font-size: 32px; line-height: 1.2; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .figure small { font-size: 15px; font-weight: 400; letter-spacing: 0; }

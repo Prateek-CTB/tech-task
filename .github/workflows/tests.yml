@@ -64,16 +64,16 @@ jobs:
             echo "/$screen opens"
           done
 
-  demo:
-    name: Online demo (Docker)
+  website:
+    name: Website (Docker)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t demo .
+      - run: docker build -t website .
       - name: Every screen opens, and keys can't be changed
         run: |
-          docker run -d --name demo --memory 512m -p 10000:10000 demo
+          docker run -d --name website --memory 512m -p 10000:10000 website
           timeout 30 sh -c 'until curl -sf -o /dev/null http://localhost:10000; do sleep 1; done'
           for screen in "" properties topics "reviews?topic=Urgent" report data; do
             curl -sf -o /dev/null "http://localhost:10000/$screen"
@@ -81,8 +81,8 @@ jobs:
           done
           curl -s http://localhost:10000/data > data.html
           grep -q "487 reviews" data.html
-          grep -q "Demo with sample reviews" data.html
+          grep -q "Last synced with Booking.com" data.html
           curl -s "http://localhost:10000/reviews?range=26&topic=Theft" | grep -q "Translated from"
           grep -q "Keys can only be changed on the computer" data.html
       - if: always()
-        run: docker logs demo
+        run: docker logs website
