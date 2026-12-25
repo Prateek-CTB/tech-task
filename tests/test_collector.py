@@ -1,0 +1,187 @@
+"""Tests for parsing, de-duplication, updates, validation and failure handling.
+
+Cards copy Booking.com's real markup, with made-up guests and text. No network needed.
+"""
+import json
+
+import pytest
+
+from collector import booking, store, topics
+
+PROP = "olympic-paddington"
+CUTOFF = "2026-01-01"
+
+
+def card(day, score="7.0", liked="Close to stadium", disliked="Noisy", name="Test Guest"):
+    return f"""<div data-testid="review-card"><div data-testid="review-avatar"><div><div><h4>{name}</h4></div>
+      <div><img alt=""><span> Australia</span></div></div></div>
+      <span data-testid="review-room-name">Double Room</span>
+      <span data-testid="review-num-nights">2 nights&nbsp;·&nbsp;</span>
+      <span data-testid="review-stay-date">March 2026</span>
+      <span data-testid="review-traveler-type">Couple</span>
+      <span data-testid="review-date">Reviewed: March {day}, 2026</span><h4 data-testid="review-title">Good</h4>
+      <div data-testid="review-score"><div>Scored {score} </div><div>{score}</div></div>
+      <div data-testid="review-positive-text"><span>{liked}</span></div>
+      <div data-testid="review-negative-text"><span>{disliked}</span></div></div>"""
+
+
+def site(*pages, count=None):
+    """Imitates booking.review_pages. A page may be an exception to raise."""
+    yield {"score": 6.2, "count": count, "categories": {}}
+    for page in pages:
+        if isinstance(page, Exception):
+            raise page
+        yield page
+
+
+@pytest.fixture
+def db():
+    connection = store.connect(":memory:")
+    yield connection
+    connection.close()
+
+
+def total(db):
+    return db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+
+
+def last_run(db):
+    return db.execute("SELECT * FROM runs ORDER BY id DESC").fetchone()
+
+
+def test_parses_every_field_and_leaves_out_the_guest_name():
+    [review], bad = booking.parse_cards(card(5), PROP)
+    assert not bad
+    assert review == {
+        "property": PROP, "review_date": "2026-03-05", "score": 7.0, "title": "Good",
+        "liked": "Close to stadium", "disliked": "Noisy", "room_type": "Double Room", "nights": 2,
+        "stay_month": "March 2026", "traveller_type": "Couple", "country": "Australia"}
+
+
+def test_parses_a_ten_and_official_figures():
+    assert booking.parse_cards(card(5, "10"), PROP)[0][0]["score"] == 10
+    html = ('<script type="application/ld+json">{"aggregateRating":{"ratingValue":6.2,"reviewCount":155}}</script>'
+            '"__typename":"RatingScore","name":"hotel_clean","translation":"Cleanliness","value":6.693')
+    assert booking.parse_official(html) == {"score": 6.2, "count": 155, "categories": {"Cleanliness": 6.69}}
+
+
+@pytest.mark.parametrize("change", [
+    {"score": "0"}, {"score": "11"}, {"score": None}, {"review_date": ""},
+    {"review_date": "soon"}, {"review_date": "2999-01-01"}, {"property": "elsewhere"}])
+def test_rejects_untrustworthy_reviews(change):
+    with pytest.raises(ValueError):
+        store.clean({"property": PROP, "review_date": "2026-03-05", "score": "7", **change})
+
+
+def test_second_run_adds_no_duplicates_and_stops_early(db):
+    pages = [card(9) + card(8), card(7) + card(6)]
+    assert booking.collect(db, PROP, CUTOFF, site(*pages))["added"] == 4
+    again = booking.collect(db, PROP, CUTOFF, site(*pages, RuntimeError("read too far")))
+    assert again["added"] == 0 and total(db) == 4
+
+
+def test_picks_up_newly_published_reviews(db):
+    booking.collect(db, PROP, CUTOFF, site(card(8) + card(7)))
+    assert booking.collect(db, PROP, CUTOFF, site(card(9) + card(8), card(7)))["added"] == 1
+
+
+def test_identical_reviews_on_one_page_are_both_kept(db):
+    page = card(9, liked="", disliked="") * 2
+    booking.collect(db, PROP, CUTOFF, site(page))
+    booking.collect(db, PROP, CUTOFF, site(page))
+    assert total(db) == 2
+
+
+def test_failure_keeps_data_and_the_next_run_fills_the_gap(db):
+    booking.collect(db, PROP, CUTOFF, site(card(5)))
+    with pytest.raises(booking.CollectionError):
+        booking.collect(db, PROP, CUTOFF, site(card(9), booking.CollectionError("dropped")))
+    assert last_run(db)["status"] == "failed" and last_run(db)["error"] == "dropped"
+    assert total(db) == 2
+    # Day 9 is already stored, but days 8-6 behind it were missed.
+    booking.collect(db, PROP, CUTOFF, site(card(9), card(8), card(7), card(6), card(5)))
+    assert total(db) == 5
+
+
+def test_going_further_back_does_not_stop_early(db):
+    booking.collect(db, PROP, "2026-03-05", site(card(9), card(5), card(2)))
+    assert total(db) == 2
+    booking.collect(db, PROP, "2026-03-01", site(card(9), card(5), card(2)))
+    assert total(db) == 3
+
+
+@pytest.mark.parametrize("pages, count", [
+    ([], None),                                       # nothing at all
+    (["<p>changed layout</p>"], None),                # no cards
+    ([card(9, "n/a") * 2 + card(8)], None),           # mostly unreadable
+    ([card(5) + card(9)], None),                      # sorting not applied
+    ([card(9), card(9)], None),                       # stale page repeated
+    ([card(9)], 100),                                 # far fewer than advertised
+])
+def test_suspicious_pages_are_recorded_as_failures(db, pages, count):
+    with pytest.raises(booking.CollectionError):
+        booking.collect(db, PROP, CUTOFF, site(*pages, count=count))
+    assert last_run(db)["status"] == "failed"
+
+
+def test_temporary_failure_is_retried(monkeypatch, tmp_path):
+    calls = []
+
+    class Page:
+        def __enter__(self):
+            calls.append(1)
+            if len(calls) == 1:
+                raise booking.CollectionError("temporary")
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(booking, "open_page", Page)
+    monkeypatch.setattr(booking, "review_pages", lambda _page, _slug: site(card(9)))
+    monkeypatch.setattr(booking.time, "sleep", lambda _s: None)
+    assert booking.collect_property(PROP, CUTOFF, db_path=tmp_path / "t.db")["added"] == 1
+    assert len(calls) == 2
+
+
+def test_export_then_import_round_trip(db, tmp_path):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked='Great, "really"') + card(8)))
+    store.export_file(db, tmp_path / "out.csv")
+    assert store.import_file(db, tmp_path / "out.csv")["added"] == 0  # already there
+    other = store.connect(":memory:")
+    assert store.import_file(other, tmp_path / "out.csv") == {"rows": 2, "added": 2, "errors": []}
+    other.close()
+
+
+def test_import_accepts_display_names_and_reports_bad_rows(db, tmp_path):
+    rows = [{"property": "Potts Point", "review_date": "2026-03-05", "score": 4},
+            {"property": "Potts Point", "review_date": "2026-03-05", "score": 40}]
+    (tmp_path / "in.json").write_text(json.dumps(rows), encoding="utf-8")
+    result = store.import_file(db, tmp_path / "in.json")
+    assert result["added"] == 1 and result["errors"] == ["row 2: score out of range 40.0"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Room was not clean", ["Cleanliness"]),
+    ("Thin walls and snoring", ["Noise"]),
+    ("Had to enter door codes at check-in", ["Check-in"]),
+    ("The staff were rude", ["Staff"]),
+    ("Overpriced for what it is", ["Value for money"]),
+    ("Close to the station", ["Location"]),
+    ("No lift, shared toilets", ["Facilities"]),
+    ("Broken bed", ["Room condition"]),
+    ("Lots of stairs", ["Facilities"]),
+    ("Doors slamming all night", ["Noise"]),
+    ("Nothing really", []),
+    ("I was told to pack faster in the hallway", []),  # not "old", "ac" or "hall"
+])
+def test_topics(text, expected):
+    assert topics.find_topics(text) == expected
+
+
+def test_topics_follow_the_liked_and_disliked_boxes(db):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="Clean", disliked="Noisy")))
+    for _ in range(2):  # running it again must not duplicate anything
+        topics.classify_all(db)
+    found = {(r["topic"], r["kind"]) for r in db.execute("SELECT * FROM review_topics")}
+    assert found == {("Cleanliness", "praise"), ("Noise", "complaint")}
+    assert db.execute("SELECT COUNT(*) FROM review_topics").fetchone()[0] == 2
