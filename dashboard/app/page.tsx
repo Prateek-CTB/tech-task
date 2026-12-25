@@ -1,247 +1,170 @@
+// Overview: how guests rate us now, what to fix first, and how that is changing.
+
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
+import { Card, Change, DataWarning, NoData, PageHead, Quote, Scale, Spark, Split, TopicIcon } from "../components/bits";
 import { TrendChart } from "../components/charts";
-import { FeedFilters, PeriodFilters } from "../components/filter-bar";
-import { loadData, type Update } from "../lib/db";
-import {
-  addDays, buildReport, FEW_REVIEWS, NEGATIVE_BELOW, parseFilters, PROPERTIES, sydneyToday,
-  type Filters, type Review, type Summary,
-} from "../lib/report";
+import { PropertySelect, RangeControl } from "../components/filter-bar";
+import { ReviewCard } from "../components/review-card";
+import { loadData } from "../lib/db";
+import { count, day, link, percent, period, points, rating } from "../lib/format";
+import { addDays, buildReport, FEW_REVIEWS, NEGATIVE_BELOW, parseFilters, PROPERTIES, sydneyToday, type Summary } from "../lib/report";
 
-export const dynamic = "force-dynamic";
+const oneDecimal = (n: number) => n.toFixed(1);
+const sure = (...periods: Summary[]) => periods.every((p) => p.count >= FEW_REVIEWS);
+const negativeShare = (s: Summary) => (s.count ? s.negative / s.count : null);
 
-const STALE_DAYS = 3;
-
-const day = (date: string, year = false) => new Date(`${date}T00:00:00Z`).toLocaleDateString("en-AU",
-  { day: "numeric", month: "short", timeZone: "UTC", ...(year && { year: "numeric" }) });
-const percent = (share: number) => `${Math.round(share * 100)}%`;
-const reviews = (n: number) => `${n.toLocaleString("en-AU")} review${n === 1 ? "" : "s"}`;
-const rating = (value: number | null) => value?.toFixed(1) ?? "–";
-
-function href(filters: Filters, changes: Record<string, string>, hash = "") {
-  const current: Record<string, string> = {
-    range: filters.range, property: filters.property, topic: filters.topic,
-    mood: filters.mood === "all" ? "" : filters.mood,
-    ...(filters.range === "custom" && { from: filters.from, to: filters.to }), ...changes,
-  };
-  return `?${new URLSearchParams(Object.entries(current).filter(([, v]) => v))}${hash}`;
-}
-
-function Change({ now, before }: { now: Summary; before: Summary }) {
-  if (now.average === null) return <p className="change">No reviews yet this week</p>;
-  if (before.average === null) return <p className="change">No reviews last week to compare</p>;
-  const diff = Math.round(now.average * 10) / 10 - Math.round(before.average * 10) / 10;
-  const text = Math.abs(diff).toFixed(1);
-  if (text === "0.0") return <p className="change">Same as last week ({rating(before.average)})</p>;
-  // Colour is a judgement, so only use it when both weeks have enough reviews to support one.
-  const sure = Math.min(now.count, before.count) >= FEW_REVIEWS;
-  return (
-    <p className="change">
-      <b className={!sure ? undefined : diff > 0 ? "up" : "down"}>{diff > 0 ? "▲ Up" : "▼ Down"} {text}</b> from {rating(before.average)} last week
-    </p>
-  );
-}
-
-function Freshness({ updates, now }: { updates: Update[]; now: number }) {
-  const bySlug = new Map(updates.map((u) => [u.property, u]));
-  const problems = Object.entries(PROPERTIES).flatMap(([slug, name]) => {
-    const u = bySlug.get(slug);
-    if (!u?.lastSuccess) return [`${name} hasn't had a complete update yet, so some of its reviews may be missing.`];
-    const age = (now - Date.parse(u.lastSuccess)) / 86_400_000;
-    if (u.lastFailed || age > STALE_DAYS) {
-      return [`${name} was last updated successfully on ${day(u.lastSuccess.slice(0, 10))}. Newer reviews may be missing.`];
-    }
-    return [];
-  });
-  if (!problems.length) return null;
-  return (
-    <div className="notice" role="status">
-      <strong>⚠ Some figures may be incomplete</strong>
-      <ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul>
-    </div>
-  );
-}
-
-function Topics({ title, note, data, kind, filters }: {
-  title: string; note: string; kind: "complaint" | "praise"; filters: Filters;
-  data: { total: number; unmatched: number; topics: { topic: string; count: number; share: number }[] };
-}) {
-  return (
-    <section className="card">
-      <h3>{title}</h3>
-      <p className="note">{note}</p>
-      {data.total === 0 ? <p className="empty">No written comments in this period.</p> : (
-        <ul className={`topics ${kind}`}>
-          {data.topics.map((t) => (
-            <li key={t.topic}>
-              <Link href={href(filters, { topic: t.topic, mood: kind === "complaint" ? "negative" : "" }, "#reviews")}
-                title={`${t.topic}: ${t.count} of ${data.total}. Click to read them.`}>
-                <span>{t.topic}</span>
-                <span className="track"><i style={{ width: percent(t.share) }} /></span>
-                <b>{percent(t.share)}</b>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-      {data.unmatched > 0 && (
-        <p className="note">{data.unmatched} didn&apos;t fit any of these topics.</p>
-      )}
-    </section>
-  );
-}
-
-function ReviewCard({ review: r }: { review: Review }) {
-  const negative = r.score < NEGATIVE_BELOW;
-  const details = [r.traveller, r.country, r.room, r.nights && `${r.nights} night${r.nights === 1 ? "" : "s"}`,
-    r.stayMonth && `stayed ${r.stayMonth}`].filter(Boolean).join(" · ");
-  const topics = [...new Set([...r.complaints, ...r.praise])];
-  return (
-    <li className="review">
-      <div className={`score ${negative ? "negative" : "positive"}`}>
-        <b>{Number.isInteger(r.score) ? r.score : r.score.toFixed(1)}</b>
-        <span>{negative ? "Negative" : "Positive"}</span>
-      </div>
-      <div>
-        <p className="where"><b>{PROPERTIES[r.property]}</b> · {day(r.date, true)}</p>
-        {r.title && <h3>{r.title}</h3>}
-        {r.liked && <p><b>Liked:</b> {r.liked}</p>}
-        {r.disliked && <p><b>Disliked:</b> {r.disliked}</p>}
-        {!r.liked && !r.disliked && <p className="empty">Score only, no comment.</p>}
-        <p className="note">{details}</p>
-        {topics.length > 0 && <p className="tags">{topics.map((t) => <span key={t}>{t}</span>)}</p>}
-      </div>
-    </li>
-  );
-}
-
-export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+export default async function Page({ searchParams }: PageProps<"/">) {
   const data = loadData();
-  if (!data || !data.reviews.length) {
-    return (
-      <main>
-        <h1>Guest reviews</h1>
-        <p className="card">No reviews have been collected yet. Ask whoever set this up to run the review collector.</p>
-      </main>
-    );
-  }
+  if (!data?.reviews.length) return <NoData />;
   const today = sydneyToday();
   const filters = parseFilters(await searchParams, today);
   const r = buildReport(data.reviews, filters, today);
-  const official = new Map(data.updates.map((u) => [u.property, u]));
+  const { thisWeek, lastWeek, fourWeeks, previousFour, lowest } = r;
+  const name = PROPERTIES[filters.property];
   const top = r.complaints.topics[0];
-  const place = filters.property ? PROPERTIES[filters.property] : "All properties";
-  const latest = data.updates.map((u) => u.lastSuccess).filter((s) => s !== null).sort().at(-1);
+  const busiest = Math.max(1, ...r.spread.map((s) => s.count));
+  const recently = { range: "", from: "", to: "" }; // issues always cover the last 12 weeks
 
   return (
-    <main>
-      <header>
-        <h1>Guest reviews</h1>
-        <p className="note">Booking.com reviews for Azzurro Hotels{latest && ` · Last updated ${new Date(latest).toLocaleString("en-AU",
-          { timeZone: "Australia/Sydney", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} Sydney time`}</p>
-      </header>
-      <Freshness updates={data.updates} now={Date.now()} />
+    <>
+      <PageHead title={name ?? "Overview"} note={name ? "How guests rate this property, and what to fix first." : "How guests rate the four properties, and what to fix first."}>
+        <PropertySelect filters={filters} />
+      </PageHead>
+      <DataWarning updates={data.updates} />
 
-      {r.attention && (
-        <Link className="attention" href={href(filters, { range: "4", property: r.attention.slug, mood: "negative", topic: "" }, "#reviews")}>
-          <strong>{r.attention.name} has the lowest rating right now.</strong>{" "}
-          It averaged {rating(r.attention.fourWeeks.average)} over the last 4 weeks, from {reviews(r.attention.fourWeeks.count)}.
-          {r.attention.complaint && ` The most common complaint was ${r.attention.complaint.topic.toLowerCase()}, in ${
-            r.attention.complaint.count} of ${r.attention.complaint.total} written negative reviews.`}
-          <span> Read them →</span>
-        </Link>
-      )}
-
-      <h2>This week <small>Mon {day(r.monday)} – Sun {day(addDays(r.monday, 6))}, so far</small></h2>
-      <div className="tiles">
-        {[{ slug: "", name: "All properties", thisWeek: r.thisWeek, lastWeek: r.lastWeek, fourWeeks: r.fourWeeks }, ...r.properties].map((p) => (
-          <section key={p.slug} className={p.slug ? "card tile" : "card tile main"}>
-            <div>
-              <h3>{p.name}</h3>
-              <p className="big">{rating(p.thisWeek.average)}{p.thisWeek.average !== null && <small> / 10</small>}</p>
-              <Change now={p.thisWeek} before={p.lastWeek} />
-              <p className="note">{reviews(p.thisWeek.count)} this week, {p.lastWeek.count} last week</p>
-            </div>
-            <div className="steady">
-              <p className="note">Last 4 weeks</p>
-              <p><b>{rating(p.fourWeeks.average)}</b> <span className="note">from {reviews(p.fourWeeks.count)}</span></p>
-            </div>
-          </section>
-        ))}
+      <div className="kpis">
+        <Card className="hero">
+          <header><h2>This week so far</h2><p className="note">{day(r.monday)} – {day(addDays(r.monday, 6))}</p></header>
+          <p className="figure">{rating(thisWeek.average)}<small>/ 10</small>
+            <Change now={thisWeek.average} before={lastWeek.average} format={oneDecimal} sure={sure(thisWeek, lastWeek)} /></p>
+          <Scale value={thisWeek.average} labels />
+          <p className="note">
+            {thisWeek.count ? `${count(thisWeek.count)} so far. ` : "No reviews yet this week. "}
+            {lastWeek.average === null ? "There were none last week to compare." : `Last week averaged ${rating(lastWeek.average)} from\u00a0${lastWeek.count}.`}
+            {thisWeek.count > 0 && thisWeek.count < FEW_REVIEWS && " Too few to judge yet: the 4-week average is a better guide."}
+          </p>
+        </Card>
+        <Card className="kpi">
+          <h2>Average, last 4 weeks</h2>
+          <p className="figure">{rating(fourWeeks.average)}<Change now={fourWeeks.average} before={previousFour.average} format={oneDecimal} sure={sure(fourWeeks, previousFour)} /></p>
+          <Spark values={r.recentWeeks.map((w) => w.average)} kind="score" />
+          <p className="note">{previousFour.count ? `${rating(previousFour.average)} in the 4 weeks before` : "Nothing earlier to compare"}</p>
+        </Card>
+        <Card className="kpi">
+          <h2>Negative, last 4 weeks</h2>
+          <p className="figure">{fourWeeks.count ? percent(negativeShare(fourWeeks)!) : "–"}
+            <Change now={negativeShare(fourWeeks)} before={negativeShare(previousFour)} format={points} better="down" sure={sure(fourWeeks, previousFour)} /></p>
+          <Spark values={r.recentWeeks.map(negativeShare)} kind="share" />
+          <p className="note">{fourWeeks.negative} of {fourWeeks.count} scored below {NEGATIVE_BELOW}</p>
+        </Card>
+        <Card className="kpi">
+          <h2>Reviews, last 4 weeks</h2>
+          <p className="figure">{fourWeeks.count}<Change now={fourWeeks.count} before={previousFour.count} format={String} better="neither" sure={false} /></p>
+          <Spark values={r.recentWeeks.map((w) => w.count)} kind="bars" />
+          <p className="note">{previousFour.count} in the same days of the 4 weeks before</p>
+        </Card>
       </div>
 
-      {r.thisWeek.count < FEW_REVIEWS && (
-        <p className="note hint">Only {reviews(r.thisWeek.count)} so far this week, so these averages can change quickly.
-          The 4-week figures are a better guide.</p>
-      )}
+      <section aria-labelledby="fix">
+        <div className="section">
+          <div><h2 id="fix">What to fix first</h2>
+            <p className="note">{name ? "The most common complaints here" : "The most common complaint at each property"} over the last 12 weeks. Those raised most in the last 4 come first.</p></div>
+          <Link className="more" href={link("/topics", filters)}>All topics<ArrowRight size={16} aria-hidden /></Link>
+        </div>
+        {r.issues.length === 0 ? <Card className="empty"><p>No topic has been raised by three or more guests in the last 12 weeks.</p></Card> : (
+          <ol className="grid two issues">
+            {r.issues.map((issue) => (
+              <li key={issue.slug + issue.topic} className="card">
+                <header>
+                  <span className="chip"><TopicIcon topic={issue.topic} size={18} /></span>
+                  <div><h3>{issue.topic}</h3>{!name && <p className="note">{issue.name}</p>}</div>
+                  <p className="share"><b>{percent(issue.count / issue.total)}</b><span>of complaints</span></p>
+                </header>
+                <div className="meter" aria-hidden><i style={{ width: percent(issue.count / issue.total) }} /></div>
+                <p className="facts">{issue.count} of {issue.total} written complaints. {issue.recent} in the last 4 weeks, {issue.before} in the 4 before.</p>
+                {issue.quote && <Quote quote={issue.quote} />}
+                <Link className="more" href={link("/reviews", filters, { ...recently, property: issue.slug, topic: issue.topic, mood: "negative" })}>
+                  Read {count(issue.count, "complaint")}<span className="sr-only"> about {issue.topic} at {issue.name}</span><ArrowRight size={16} aria-hidden />
+                </Link>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
 
-      <h2>Trends and topics</h2>
-      <PeriodFilters filters={filters} today={today} />
-      <p className="note">
-        {place}, {day(filters.from, true)} to {day(filters.to, true)}: {reviews(r.period.count)}, average {rating(r.period.average)}
-        {r.period.count > 0 && `, ${percent(r.period.negative / r.period.count)} negative`}.
-        Negative means a score below {NEGATIVE_BELOW}.
-      </p>
-
-      <div className="pair">
-        <section className="card">
-          <h3>Average rating by week</h3>
-          <TrendChart weeks={r.weeks} kind="average" />
-        </section>
-        <section className="card">
-          <h3>Positive and negative reviews by week</h3>
-          <p className="legend"><i className="positive" /> Positive <i className="negative" /> Negative</p>
-          <TrendChart weeks={r.weeks} kind="mood" />
-        </section>
-      </div>
-
-      {top.count > 0 && (
-        <p className="insight">
-          <strong>{percent(top.share)}</strong> of written negative reviews mentioned{" "}
-          <strong>{top.topic.toLowerCase()}</strong> ({top.count} of {r.complaints.total}).
-        </p>
-      )}
-      <div className="pair">
-        <Topics title="What guests complain about" kind="complaint" data={r.complaints} filters={filters}
-          note={`Share of the ${r.complaints.total} negative reviews with a written complaint. A review can mention several topics.`} />
-        <Topics title="What guests praise" kind="praise" data={r.praise} filters={filters}
-          note={`Share of the ${r.praise.total} reviews that say what they liked.`} />
-      </div>
-
-      <section className="card scroll">
-        <h3>Compare properties</h3>
-        <p className="note">Same dates, all four properties.</p>
-        <table>
-          <thead>
-            <tr><th>Property</th><th>Average</th><th>Reviews</th><th>Negative</th><th>Top complaint</th><th>Booking.com score</th></tr>
-          </thead>
+      <Card top title="Properties at a glance" className="scroll"
+        note={lowest && `${lowest.name} has the lowest rating right now: ${rating(lowest.fourWeeks.average)} over the last 4 weeks, from ${count(lowest.fourWeeks.count)}.`}
+        action={<Link className="more" href={link("/properties", filters)}>Compare<ArrowRight size={16} aria-hidden /></Link>}>
+        <table className="glance">
+          <thead><tr>
+            <th scope="col">Property</th><th scope="col">Last 4 weeks</th><th scope="col">This week</th><th scope="col">Last week</th>
+            <th scope="col">Negative, 4 weeks</th><th scope="col">Average, 12 weeks</th>
+          </tr></thead>
           <tbody>
-            {r.breakdown.map((p) => (
-              <tr key={p.slug} className={p.slug === filters.property ? "selected" : undefined}>
-                <td><Link href={href(filters, { property: p.slug })} scroll={false}>{p.name}</Link></td>
-                <td><b>{rating(p.average)}</b></td>
-                <td>{p.count}</td>
-                <td>{p.count ? percent(p.negative / p.count) : "–"}</td>
-                <td>{p.complaint?.topic ?? "–"}</td>
-                <td>{rating(official.get(p.slug)?.officialScore ?? null)}</td>
+            {r.properties.map((p) => (
+              <tr key={p.slug} className={p.slug === filters.property ? "chosen" : undefined}>
+                <th scope="row"><Link href={link("/", filters, { property: p.slug })}>{p.name}</Link></th>
+                <td><div className="with-scale"><b>{rating(p.fourWeeks.average)}</b><Scale value={p.fourWeeks.average} /><small>from {p.fourWeeks.count}</small></div></td>
+                <td><span className="inline">{rating(p.thisWeek.average)}<Change now={p.thisWeek.average} before={p.lastWeek.average} format={oneDecimal} sure={sure(p.thisWeek, p.lastWeek)} /><small>from {p.thisWeek.count}</small></span></td>
+                <td>{rating(p.lastWeek.average)} <small>from {p.lastWeek.count}</small></td>
+                <td>{p.fourWeeks.count ? percent(negativeShare(p.fourWeeks)!) : "–"}</td>
+                <td><Spark values={p.weeks.map((w) => w.average)} kind="score" /></td>
               </tr>
             ))}
           </tbody>
         </table>
+      </Card>
+
+      <section aria-labelledby="trends">
+        <div className="section">
+          <div><h2 id="trends">Trends</h2>
+            <p className="note">{period(filters)}: {count(r.period.count)}, average {rating(r.period.average)}.</p></div>
+          <RangeControl filters={filters} today={today} />
+        </div>
+        <div className="grid wide-left">
+          <Card title="Average rating by week" note={r.allWeeks ? "The grey line is all four properties together." : "The current week is dashed because it isn't over yet."}>
+            <TrendChart weeks={r.weeks} compare={r.allWeeks} currentWeek={r.monday} kind="average" height={300} />
+          </Card>
+          <Card title="Scores guests gave" note={`Negative is below ${NEGATIVE_BELOW}.`}>
+            <Split positive={r.period.count - r.period.negative} negative={r.period.negative} />
+            <ul className="spread">
+              {r.spread.map((s) => (
+                <li key={s.score}>
+                  <span>{s.score}<span className="sr-only"> out of 10: </span></span>
+                  <span aria-hidden><i className={s.score < NEGATIVE_BELOW ? "negative" : "positive"} style={{ width: percent(s.count / busiest) }} /></span>
+                  <b>{s.count}</b>
+                </li>
+              ))}
+            </ul>
+          </Card>
+          <Card title="Positive and negative reviews by week" action={<p className="legend"><span><i className="key positive" />Positive</span><span><i className="key negative" />Negative</span></p>}>
+            <TrendChart weeks={r.weeks} currentWeek={r.monday} kind="mood" height={350} />
+          </Card>
+          <Card title="What guests talk about" className="talk">
+            {top.count > 0 && <p className="note"><b>{percent(top.share)}</b> of written negative reviews mention {top.topic.toLowerCase()}.</p>}
+            {([["Complaints", "negative", r.complaints], ["Praise", "positive", r.praise]] as const).map(([title, kind, data]) => (
+              <div key={title} className="facets">
+                <h4>{title}</h4>
+                <ul>{data.topics.filter((t) => t.count > 0).slice(0, 4).map((t) => (
+                  <li key={t.topic}><Link href={link("/reviews", filters, { topic: t.topic, mood: kind })}><TopicIcon topic={t.topic} />{t.topic}<b>{percent(t.share)}</b></Link></li>
+                ))}</ul>
+                {data.total === 0 && <p className="note">No written comments in this period.</p>}
+              </div>
+            ))}
+          </Card>
+        </div>
       </section>
 
-      <h2 id="reviews">Read the reviews</h2>
-      <FeedFilters filters={filters} />
-      <p className="note" role="status">{reviews(r.feed.total)} · {place}, {day(filters.from, true)} to {day(filters.to, true)}</p>
-      {r.feed.total === 0 ? <p className="card empty">No reviews match. Try a longer date range or fewer filters.</p> : (
-        <ul className="feed card">{r.feed.reviews.map((review) => <ReviewCard key={review.id} review={review} />)}</ul>
-      )}
-      {r.feed.pages > 1 && (
-        <nav className="pager" aria-label="Review pages">
-          {r.feed.page > 1 && <Link href={href(filters, { page: String(r.feed.page - 1) }, "#reviews")}>← Newer</Link>}
-          <span>Page {r.feed.page} of {r.feed.pages}</span>
-          {r.feed.page < r.feed.pages && <Link href={href(filters, { page: String(r.feed.page + 1) }, "#reviews")}>Older →</Link>}
-        </nav>
-      )}
-    </main>
+      <section aria-labelledby="latest">
+        <div className="section">
+          <div><h2 id="latest">Latest complaints</h2><p className="note">The newest negative reviews with a comment.</p></div>
+          <Link className="more" href={link("/reviews", filters, { mood: "negative" })}>All negative reviews<ArrowRight size={16} aria-hidden /></Link>
+        </div>
+        {r.latest.length === 0 ? <Card className="empty"><p>No written complaints yet.</p></Card> : (
+          <ul className="grid three">{r.latest.map((review) => <li key={review.id} className="card"><ReviewCard review={review} brief /></li>)}</ul>
+        )}
+      </section>
+    </>
   );
 }

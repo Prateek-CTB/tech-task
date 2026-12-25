@@ -178,6 +178,9 @@ def test_import_accepts_display_names_and_reports_bad_rows(db, tmp_path):
     ("Broken bed", ["Room condition"]),
     ("Lots of stairs", ["Facilities"]),
     ("Doors slamming all night", ["Noise"]),
+    ("My wallet was stolen", ["Safety and security"]),
+    ("Did not feel safe", ["Safety and security"]),
+    ("Drug users in the hallway", ["Safety and security"]),
     ("Nothing really", []),
     ("I was told to pack faster in the hallway", []),  # not "old", "ac" or "hall"
 ])
@@ -202,7 +205,9 @@ def fake_gemini(monkeypatch, *replies):
         sent.append(json.loads(request.data)["contents"][0]["parts"][0]["text"])
         reply = queue.pop(0)
         if isinstance(reply, int):
-            raise urllib.error.HTTPError(request.full_url, reply, "", {}, None)
+            raise urllib.error.HTTPError(request.full_url, reply, "", {}, io.BytesIO(b"{}"))
+        if reply == "daily limit":
+            raise urllib.error.HTTPError(request.full_url, 429, "", {}, io.BytesIO(b'{"quotaId": "RequestsPerDay"}'))
         return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}]}).encode())
 
     monkeypatch.setenv("GEMINI_API_KEY", "test")
@@ -237,3 +242,83 @@ def test_keywords_take_over_when_gemini_fails(db, monkeypatch, replies):
     booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Noisy")))
     fake_gemini(monkeypatch, *replies)
     assert found_topics(db) == {("Noise", "complaint")}
+
+
+def test_nothing_more_is_sent_once_the_daily_limit_is_reached(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, disliked="Noisy"), card(8, disliked="Dirty")))
+    monkeypatch.setattr(gemini, "BATCH", 1)
+    monkeypatch.setattr(gemini, "WORKERS", 1)
+    sent = fake_gemini(monkeypatch, "daily limit")
+    assert ("Noise", "complaint") in found_topics(db)
+    assert len(sent) == 1
+
+
+def test_changing_the_topics_asks_gemini_again_and_keeps_old_answers_until_then(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca, derubato")))
+    fake_gemini(monkeypatch, [{"id": 0, "praise": [], "complaints": ["Cleanliness"]}])
+    found_topics(db)
+    monkeypatch.setattr(gemini, "PROMPT", gemini.PROMPT + "New topic")
+    fake_gemini(monkeypatch, 400)
+    assert found_topics(db) == {("Cleanliness", "complaint")}
+    fake_gemini(monkeypatch, [{"id": 0, "praise": [], "complaints": ["Cleanliness", "Safety and security"]}])
+    assert found_topics(db) == {("Cleanliness", "complaint"), ("Safety and security", "complaint")}
+
+
+def test_dashboard_lists_the_same_topics():
+    source = (store.ROOT / "dashboard/lib/report.ts").read_text(encoding="utf-8")
+    listed = source.split("export const TOPICS = [")[1].split("]")[0]
+    assert json.loads(f"[{listed.strip().rstrip(',')}]") == list(topics.KEYWORDS)
+
+
+def translations(db):
+    topics.classify_all(db)
+    return [tuple(r) for r in db.execute("SELECT title, liked, disliked FROM translations")]
+
+
+def labelled(language="it", complaints=("Cleanliness",)):
+    return [{"id": 0, "praise": [], "complaints": list(complaints), "language": language}]
+
+
+def test_foreign_reviews_are_translated_once(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    # The guest left "liked" empty, so a translation for it is made up and must be dropped.
+    sent = fake_gemini(monkeypatch, labelled(), [{"id": 0, "title": "Good", "liked": "Great", "disliked": " Dirty "}])
+    assert translations(db) == [("Good", "", "Dirty")]
+    assert translations(db) == [("Good", "", "Dirty")]
+    assert len(sent) == 2
+    monkeypatch.setattr(gemini, "PROMPT", gemini.PROMPT + "New topic")
+    fake_gemini(monkeypatch, labelled())  # new topics don't need a new translation
+    assert translations(db) == [("Good", "", "Dirty")]
+
+
+@pytest.mark.parametrize("language", ["en", "", "not a language!", None])
+def test_english_reviews_are_not_sent_for_translation(db, monkeypatch, language):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Dirty")))
+    sent = fake_gemini(monkeypatch, labelled(language))
+    assert translations(db) == [] and len(sent) == 1
+
+
+@pytest.mark.parametrize("bad", [
+    {"title": "Good", "liked": "", "disliked": ""},  # incomplete
+    {"title": "Good", "disliked": 5},
+    {"title": "Good", "liked": "", "disliked": "Dirty - wait, let me keep it natural: Dirty. (Literal: Dirty) -> Dirty"},
+])
+def test_unusable_translations_are_dropped_and_tried_again_next_time(db, monkeypatch, bad):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    fake_gemini(monkeypatch, labelled(), [{"id": 0, **bad}])
+    assert translations(db) == []
+    assert db.execute("SELECT topic FROM review_topics").fetchone()[0] == "Cleanliness"
+    fake_gemini(monkeypatch, [{"id": 0, "title": "Good", "liked": "", "disliked": "Dirty"}])
+    assert translations(db) == [("Good", "", "Dirty")]
+
+
+def test_database_from_before_translations_is_upgraded(db, monkeypatch):
+    booking.collect(db, PROP, CUTOFF, site(card(9, liked="", disliked="Sporca")))
+    db.execute("CREATE TABLE ai_topics (fingerprint TEXT PRIMARY KEY, model TEXT NOT NULL, "
+               "praise TEXT NOT NULL, complaints TEXT NOT NULL)")
+    db.execute("INSERT INTO ai_topics SELECT fingerprint, 'old', '[]', '[\"Noise\"]' FROM reviews")
+    db.commit()
+    fake_gemini(monkeypatch, 400)
+    assert found_topics(db) == {("Noise", "complaint")}
+    fake_gemini(monkeypatch, labelled("en"))
+    assert found_topics(db) == {("Cleanliness", "complaint")}

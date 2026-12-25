@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { cache } from "react";
 import type { Review } from "./report";
 
 const DB_PATH = process.env.REVIEWS_DB ?? path.join(/* turbopackIgnore: true */ process.cwd(), "..", "data", "reviews.db");
@@ -10,8 +11,12 @@ export type Update = {
   officialScore: number | null; officialCount: number | null;
 };
 
-/** Reads everything the dashboard needs, or null if nothing has been collected yet. */
-export function loadData(): { reviews: Review[]; updates: Update[] } | null {
+export type Run = {
+  id: number; property: string; source: string; finishedAt: string | null; status: string; added: number; rejected: number;
+};
+
+/** Reads everything the dashboard needs, once per page view, or returns null if nothing has been collected yet. */
+export const loadData = cache((): { reviews: Review[]; updates: Update[]; runs: Run[] } | null => {
   if (!existsSync(/* turbopackIgnore: true */ DB_PATH)) return null;
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
@@ -22,6 +27,13 @@ export function loadData(): { reviews: Review[]; updates: Update[] } | null {
       (row.kind === "praise" ? entry.praise : entry.complaints).push(String(row.topic));
       topics.set(String(row.fingerprint), entry);
     }
+    const translations = new Map<string, Review["translation"]>();
+    const hasTranslations = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'translations'").get();
+    for (const row of hasTranslations ? db.prepare("SELECT * FROM translations").all() : []) {
+      translations.set(String(row.fingerprint), {
+        language: String(row.language), title: String(row.title), liked: String(row.liked), disliked: String(row.disliked),
+      });
+    }
     const reviews = db.prepare("SELECT * FROM reviews").all().map((r): Review => ({
       id: String(r.fingerprint), property: String(r.property), date: String(r.review_date), score: Number(r.score),
       title: String(r.title ?? ""), liked: String(r.liked ?? ""), disliked: String(r.disliked ?? ""),
@@ -29,6 +41,7 @@ export function loadData(): { reviews: Review[]; updates: Update[] } | null {
       stayMonth: String(r.stay_month ?? ""), traveller: String(r.traveller_type ?? ""),
       country: String(r.country ?? ""),
       ...(topics.get(String(r.fingerprint)) ?? { praise: [], complaints: [] }),
+      translation: translations.get(String(r.fingerprint)),
     }));
     const updates = db.prepare(`
       SELECT property,
@@ -46,8 +59,12 @@ export function loadData(): { reviews: Review[]; updates: Update[] } | null {
       officialScore: r.official_score === null ? null : Number(r.official_score),
       officialCount: r.official_count === null ? null : Number(r.official_count),
     }));
-    return { reviews, updates };
+    const runs = db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT 8").all().map((r): Run => ({
+      id: Number(r.id), property: String(r.property), source: String(r.source), status: String(r.status),
+      finishedAt: r.finished_at === null ? null : String(r.finished_at), added: Number(r.added), rejected: Number(r.rejected),
+    }));
+    return { reviews, updates, runs };
   } finally {
     db.close();
   }
-}
+});

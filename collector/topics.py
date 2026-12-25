@@ -31,6 +31,8 @@ KEYWORDS = {
         paint carpet furniture lighting damp$ photo""",
     "Value for money": """price pricing pricey cheap expensive overpriced value$ money$ worth$ cost$ costs$ afford
         refund deposit charged paid$ pay$ fee$ fees$""",
+    "Safety and security": """safe$ safety unsafe secur stole$ stolen steal theft thief thieves robbed danger scary
+        threat harass aggressive abusive violen drug junkie police""",
 }
 
 SCHEMA = """

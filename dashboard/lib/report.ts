@@ -9,6 +9,7 @@ export const PROPERTIES: Record<string, string> = {
 
 export const TOPICS = [
   "Cleanliness", "Check-in", "Staff", "Noise", "Facilities", "Location", "Room condition", "Value for money",
+  "Safety and security",
 ];
 
 export const NEGATIVE_BELOW = 7;
@@ -16,19 +17,23 @@ export const NEGATIVE_BELOW = 7;
 export const FEW_REVIEWS = 10;
 /** A property needs this many reviews in 4 weeks before it is called the lowest rated. */
 const ENOUGH_TO_RANK = 5;
+/** Complaints from this many guests about one topic at one property make it an issue. */
+const ENOUGH_FOR_ISSUE = 3;
 export const PAGE_SIZE = 10;
 
 export type Review = {
   id: string; property: string; date: string; score: number; title: string; liked: string; disliked: string;
   room: string; nights: number | null; stayMonth: string; traveller: string; country: string;
   praise: string[]; complaints: string[];
+  /** English version of a review in another language. Boxes that needed no translation are empty. */
+  translation?: { language: string; title: string; liked: string; disliked: string };
 };
 
 export type Summary = { count: number; average: number | null; negative: number };
 
 export type Filters = {
   range: "4" | "12" | "26" | "custom"; from: string; to: string; property: string;
-  mood: "all" | "positive" | "negative"; topic: string; page: number;
+  mood: "all" | "positive" | "negative"; topic: string; q: string; sort: "newest" | "lowest" | "highest"; page: number;
 };
 
 // ---------- dates (plain YYYY-MM-DD strings, so time zones can't shift them) ----------
@@ -67,6 +72,8 @@ export function parseFilters(params: Record<string, string | string[] | undefine
     property: property in PROPERTIES ? property : "",
     mood: (["positive", "negative"] as const).find((m) => m === get("mood")) ?? "all",
     topic: TOPICS.includes(topic) ? topic : "",
+    q: (get("q") ?? "").trim().slice(0, 100),
+    sort: (["lowest", "highest"] as const).find((s) => s === get("sort")) ?? "newest",
     page: Math.max(1, Math.floor(Number(get("page"))) || 1),
   };
 }
@@ -93,8 +100,8 @@ const says = (text: string) => !!text && !/^(nothing( really| much| at all)?|non
  */
 export function topicShares(reviews: Review[], kind: "complaints" | "praise") {
   const base = kind === "complaints"
-    ? reviews.filter((r) => r.score < NEGATIVE_BELOW && says(r.disliked))
-    : reviews.filter((r) => says(r.liked));
+    ? reviews.filter((r) => r.score < NEGATIVE_BELOW && says(r.translation?.disliked || r.disliked))
+    : reviews.filter((r) => says(r.translation?.liked || r.liked));
   const topics = TOPICS.map((topic) => {
     const count = base.filter((r) => r[kind].includes(topic)).length;
     return { topic, count, share: base.length ? count / base.length : 0 };
@@ -111,54 +118,121 @@ export function weekly(reviews: Review[], from: string, to: string) {
   return weeks;
 }
 
+export type Quote = { text: string; score: number; date: string; property: string };
+
+const english = (r: Review, box: "liked" | "disliked") => r.translation?.[box] || r[box];
+
+/** A guest's own words about a topic: a comment about little else, long enough to say something. */
+function quoteFor(reviews: Review[], topic: string, kind: "complaints" | "praise" = "complaints"): Quote | null {
+  const box = kind === "complaints" ? "disliked" : "liked";
+  const best = reviews.filter((r) => r[kind].includes(topic) && says(english(r, box)))
+    .map((r) => ({ r, text: english(r, box) }))
+    // Accents and other scripts suggest a comment that hasn't been translated yet: use it only if there is nothing else.
+    .map((c) => ({ ...c, rank: Math.abs(c.text.length - 90) + 60 * c.r[kind].length
+      + (!c.r.translation && /[\u00c0-\u02af\u0370-\u1fff\u2e80-\ud7ff]/.test(c.text) ? 1000 : 0) }))
+    .sort((a, b) => a.rank - b.rank || b.r.date.localeCompare(a.r.date) || a.r.id.localeCompare(b.r.id))[0];
+  if (!best) return null;
+  const text = best.text.length <= 180 ? best.text : `${best.text.slice(0, 180).replace(/[\s,.;:!-]+\S*$/, "")}…`;
+  return { text, score: best.r.score, date: best.r.date, property: best.r.property };
+}
+
+const mentions = (r: Review, q: string) => [r.title, r.liked, r.disliked, r.translation?.title, r.translation?.liked,
+  r.translation?.disliked].some((text) => text?.toLowerCase().includes(q));
+
 export function buildReport(all: Review[], filters: Filters, today: string) {
   const monday = mondayOf(today);
+  const of = (list: Review[], slug: string) => (slug ? list.filter((r) => r.property === slug) : list);
   const thisWeek = between(all, monday, today);
   const lastWeek = between(all, addDays(monday, -7), addDays(monday, -1));
   const fourWeeks = between(all, addDays(monday, -21), today);
-  const of = (list: Review[], slug: string) => list.filter((r) => r.property === slug);
+  // The current week is unfinished, so stop at the same weekday to compare like with like.
+  const previousFour = between(all, addDays(monday, -49), addDays(today, -28));
+  const twelveWeeks = between(all, addDays(monday, -77), today);
+  const { property } = filters;
 
   const properties = Object.entries(PROPERTIES).map(([slug, name]) => ({
     slug, name,
     thisWeek: summarise(of(thisWeek, slug)),
     lastWeek: summarise(of(lastWeek, slug)),
     fourWeeks: summarise(of(fourWeeks, slug)),
+    weeks: weekly(of(all, slug), addDays(monday, -77), today),
   }));
-
   const lowest = properties
     .filter((p) => p.fourWeeks.count >= ENOUGH_TO_RANK)
-    .sort((a, b) => a.fourWeeks.average! - b.fourWeeks.average!)[0];
-  const topComplaint = (list: Review[]) => {
+    .sort((a, b) => a.fourWeeks.average! - b.fourWeeks.average!)[0] ?? null;
+
+  const issues = properties.filter((p) => !property || p.slug === property).flatMap((p) => {
+    const list = of(twelveWeeks, p.slug);
     const { total, topics } = topicShares(list, "complaints");
-    return topics[0].count ? { ...topics[0], total } : null;
-  };
+    const recent = topicShares(of(fourWeeks, p.slug), "complaints").topics;
+    const before = topicShares(of(previousFour, p.slug), "complaints").topics;
+    const countIn = (list: { topic: string; count: number }[], topic: string) => list.find((t) => t.topic === topic)!.count;
+    return topics.filter((t) => t.count >= ENOUGH_FOR_ISSUE).slice(0, property ? 4 : 1).map(({ topic, count }) => ({
+      slug: p.slug, name: p.name, topic, count, total,
+      recent: countIn(recent, topic), before: countIn(before, topic),
+      quote: quoteFor(list.filter((r) => r.score < NEGATIVE_BELOW), topic),
+    }));
+  }).sort((a, b) => b.recent - a.recent || b.count - a.count);
 
   const period = between(all, filters.from, filters.to);
-  const scoped = filters.property ? of(period, filters.property) : period;
-  const kindMatches = (r: Review) => !filters.topic
-    || (filters.mood !== "positive" && r.complaints.includes(filters.topic))
-    || (filters.mood !== "negative" && r.praise.includes(filters.topic));
+  const scoped = of(period, property);
+  const complaints = topicShares(scoped, "complaints");
+  const praise = topicShares(scoped, "praise");
+
+  // The period before has the same length, in whole weeks so that weekdays line up.
+  const days = (Date.parse(filters.to) - Date.parse(filters.from)) / 86_400_000 + 1;
+  const back = -7 * Math.ceil(days / 7);
+  const previousFrom = addDays(filters.from, back);
+  const previous = topicShares(of(between(all, previousFrom, addDays(filters.to, back)), property), "complaints");
+  const comparable = complaints.total >= FEW_REVIEWS && previous.total >= FEW_REVIEWS
+    && all.some((r) => r.date <= previousFrom);
+
+  const topics = TOPICS.map((topic) => ({
+    topic,
+    complaints: complaints.topics.find((t) => t.topic === topic)!,
+    praise: praise.topics.find((t) => t.topic === topic)!,
+    previousShare: comparable ? previous.topics.find((t) => t.topic === topic)!.share : null,
+    weeks: weekly(scoped.filter((r) => r.score < NEGATIVE_BELOW && r.complaints.includes(topic)), filters.from, filters.to),
+    quote: quoteFor(scoped.filter((r) => r.score < NEGATIVE_BELOW), topic),
+  }));
+
+  const breakdown = properties.map(({ slug, name }) => {
+    const list = of(period, slug);
+    return { slug, name, ...summarise(list), complaints: topicShares(list, "complaints"), praise: topicShares(list, "praise"),
+      weeks: weekly(list, filters.from, filters.to) };
+  });
+
+  const q = filters.q.toLowerCase();
   const feed = scoped
     .filter((r) => filters.mood === "all" || (r.score < NEGATIVE_BELOW) === (filters.mood === "negative"))
-    .filter(kindMatches)
-    .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+    .filter((r) => !filters.topic
+      || (filters.mood !== "positive" && r.complaints.includes(filters.topic))
+      || (filters.mood !== "negative" && r.praise.includes(filters.topic)))
+    .filter((r) => !q || mentions(r, q))
+    .sort((a, b) => (filters.sort === "newest" ? 0 : (a.score - b.score) * (filters.sort === "lowest" ? 1 : -1))
+      || b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   const pages = Math.max(1, Math.ceil(feed.length / PAGE_SIZE));
   const page = Math.min(filters.page, pages);
 
   return {
-    monday,
-    thisWeek: summarise(thisWeek),
-    lastWeek: summarise(lastWeek),
-    fourWeeks: summarise(fourWeeks),
-    properties,
-    attention: lowest ? { ...lowest, complaint: topComplaint(of(fourWeeks, lowest.slug)) } : null,
+    monday, properties, lowest, issues,
+    thisWeek: summarise(of(thisWeek, property)),
+    lastWeek: summarise(of(lastWeek, property)),
+    fourWeeks: summarise(of(fourWeeks, property)),
+    previousFour: summarise(of(previousFour, property)),
+    recentWeeks: weekly(of(all, property), addDays(monday, -77), today),
+    latest: of(all, property).filter((r) => r.score < NEGATIVE_BELOW && says(r.disliked))
+      .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)).slice(0, 3),
     period: summarise(scoped),
-    breakdown: properties.map(({ slug, name }) => ({
-      slug, name, ...summarise(of(period, slug)), complaint: topComplaint(of(period, slug)),
-    })),
+    spread: Array.from({ length: 10 }, (_, i) => 10 - i).map((score) =>
+      ({ score, count: scoped.filter((r) => Math.floor(r.score) === score).length })),
     weeks: weekly(scoped, filters.from, filters.to),
-    complaints: topicShares(scoped, "complaints"),
-    praise: topicShares(scoped, "praise"),
-    feed: { total: feed.length, page, pages, reviews: feed.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) },
+    allWeeks: property ? weekly(period, filters.from, filters.to) : null,
+    complaints, praise, topics, breakdown,
+    feed: {
+      total: feed.length, page, pages, summary: summarise(feed),
+      complaints: topicShares(feed, "complaints"), praise: topicShares(feed, "praise"),
+      reviews: feed.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    },
   };
 }
