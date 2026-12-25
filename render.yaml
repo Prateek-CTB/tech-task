@@ -6,6 +6,3 @@ services:
     plan: free
     region: singapore
     autoDeployTrigger: checksPass
-    envVars:
-      - key: SITE_PASSWORD
-        generateValue: true # Render makes one up; see or change it under Environment

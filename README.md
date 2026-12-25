@@ -88,17 +88,16 @@ npm start
 
 Then open http://localhost:3000.
 
-`npm start` only accepts connections from the same computer. To share the dashboard on a private network, use `npm start -- -H 0.0.0.0`. Gemini keys can then only be changed with a password, which you set as `SETTINGS_PASSWORD` in `.env`. Set it as well if you put the dashboard behind a proxy. To ask everyone for a password before they see anything, set `SITE_PASSWORD` in the same file.
+`npm start` only accepts connections from the same computer. To share the dashboard on a private network, use `npm start -- -H 0.0.0.0`. Gemini keys can then only be changed with a password, which you set as `SETTINGS_PASSWORD` in `.env`. Set it as well if you put the dashboard behind a proxy.
 
 ### Put a demo online (optional)
 
-`render.yaml` and `Dockerfile` set up a free, password-protected demo on [Render](https://render.com):
+`render.yaml` and `Dockerfile` set up a free demo on [Render](https://render.com) that anyone with the link can open:
 
 1. In Render, choose **New > Blueprint** and connect this repository.
-2. Once it is running, open the service's **Environment** page to see the password Render made up for `SITE_PASSWORD`, or change it.
-3. Share the link and the password. The browser also asks for a user name; anything works.
+2. Once it is running, share the link shown at the top of the service's page.
 
-The demo shows the sample reviews, with topics from keywords. It doesn't collect new reviews, because the free plan doesn't keep saved files. It sleeps after 15 minutes without visitors, and then takes up to a minute to open.
+The demo shows the sample reviews, with topics from keywords. It doesn't collect new reviews, because the free plan doesn't keep saved files, and Gemini keys can't be changed on it. It sleeps after 15 minutes without visitors, and then takes up to a minute to open.
 
 ## Collector commands
 
@@ -145,7 +144,7 @@ flowchart LR
 | `collector/gemini.py` | Gemini topics, problems and translations, saved answers, keys and error handling |
 | `dashboard/lib/report.ts` | Every calculation shown on the dashboard |
 | `dashboard/lib/db.ts` | Read-only database access |
-| `dashboard/lib/keys.ts`, `dashboard/proxy.ts` | Gemini keys added on the dashboard, and the passwords |
+| `dashboard/lib/keys.ts` | Gemini keys added on the dashboard, and who may change them |
 | `Dockerfile`, `render.yaml` | The online demo |
 | `dashboard/app` | The six screens and the styles |
 | `dashboard/components` | Navigation, charts, filters and the review card |
@@ -217,7 +216,7 @@ Only the liked and disliked text is sent to Google, plus the title of reviews be
 - **Edited or deleted reviews.** An edited review would be stored as a new one, and reviews removed from Booking.com stay in the database.
 - **Identical reviews.** Two reviews that match in every detail are both kept if they appear on the same page, but count as one if they fall on different pages.
 - **Hosting.** Booking.com may treat a cloud server more strictly than a home or office connection, so test collection there early. The automated tests run on Ubuntu, but live collection has only been done from Windows.
-- **One shared password, no accounts.** The dashboard is open unless `SITE_PASSWORD` is set, and everyone uses the same password. Use HTTPS for anything beyond a private network; Render provides it.
+- **No login.** Anyone who can reach the dashboard's address can read it. Keep it on a private network if the reviews shouldn't be public.
 
 ## Tests
 
@@ -226,7 +225,7 @@ python -m pytest          # collector: parsing, duplicates, updates, failures, t
 cd dashboard && npm test  # weeks, comparisons, issues, topic shares, weekly report, search and filters
 ```
 
-The tests need no network access or Gemini key. GitHub Actions runs them on Ubuntu for every push. It also installs the background browser, builds the dashboard from the sample data and opens every screen, then does the same for the online demo, with and without the password. It does not collect from Booking.com.
+The tests need no network access or Gemini key. GitHub Actions runs them on Ubuntu for every push. It also installs the background browser, builds the dashboard from the sample data and opens every screen, then does the same for the online demo. It does not collect from Booking.com.
 
 ## Credits
 

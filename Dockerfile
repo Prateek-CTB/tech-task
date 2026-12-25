@@ -23,5 +23,4 @@ WORKDIR /app/dashboard
 COPY --from=build /app/dashboard .
 COPY --from=data /app/data/reviews.db ../data/reviews.db
 USER node
-# Refuses to start without a password, so the demo can't be left open by mistake.
-CMD ["sh", "-c", ": \"${SITE_PASSWORD:?must be set to the password visitors will use}\" && exec node node_modules/next/dist/bin/next start -H 0.0.0.0"]
+CMD ["node", "node_modules/next/dist/bin/next", "start", "-H", "0.0.0.0"]

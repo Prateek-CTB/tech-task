@@ -71,21 +71,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t demo .
-      - name: It won't start without a password
-        run: timeout 20 docker run --rm demo 2>&1 | grep "must be set"
-      - name: Every screen opens, with the password only
+      - name: Every screen opens, and keys can't be changed
         run: |
-          docker run -d --name demo --memory 512m -e SITE_PASSWORD=for-this-test -p 10000:10000 demo
-          status() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
-          timeout 30 sh -c 'until curl -s -o /dev/null http://localhost:10000; do sleep 1; done'
+          docker run -d --name demo --memory 512m -p 10000:10000 demo
+          timeout 30 sh -c 'until curl -sf -o /dev/null http://localhost:10000; do sleep 1; done'
           for screen in "" properties topics "reviews?topic=Urgent" report data; do
-            url="http://localhost:10000/$screen"
-            echo "/$screen: $(status "$url") without, $(status -u guest:wrong "$url") wrong, $(status -u guest:for-this-test "$url") right"
-            test "$(status "$url")" = 401
-            test "$(status -u guest:wrong "$url")" = 401
-            test "$(status -u guest:for-this-test "$url")" = 200
+            curl -sf -o /dev/null "http://localhost:10000/$screen"
+            echo "/$screen opens"
           done
-          curl -s -u guest:for-this-test http://localhost:10000/data | grep -q "487 reviews"
-          curl -s -u guest:for-this-test http://localhost:10000/data | grep -q "Keys can only be changed on the computer"
+          curl -s http://localhost:10000/data > data.html
+          grep -q "487 reviews" data.html
+          grep -q "Keys can only be changed on the computer" data.html
       - if: always()
         run: docker logs demo
